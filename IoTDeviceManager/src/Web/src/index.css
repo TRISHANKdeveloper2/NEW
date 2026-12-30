@@ -354,3 +354,12 @@ body {
   vertical-align: middle;
   padding: 0.4rem !important;
 }
+
+@keyframes sim-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.sim-impeller-spin {
+  animation: sim-spin 1.8s linear infinite;
+}
