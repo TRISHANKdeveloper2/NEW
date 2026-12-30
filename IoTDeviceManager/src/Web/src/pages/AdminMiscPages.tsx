@@ -29,10 +29,36 @@ const emptyTypeForm = {
   mappingsText: '{}',
 };
 
+interface SiteRow {
+  id: string;
+  code: string;
+  name: string;
+  location?: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
+  description?: string | null;
+  timeZoneId: string;
+  isActive: boolean;
+  deviceCount?: number;
+  brokerCount?: number;
+}
+
+const emptySiteForm = {
+  code: '',
+  name: '',
+  location: '',
+  latitude: '',
+  longitude: '',
+  description: '',
+  timeZoneId: 'UTC',
+};
+
 export const SitesPage: React.FC = () => {
   const { hasPerm } = useAuth();
   const qc = useQueryClient();
-  const [form, setForm] = useState({ code: '', name: '', location: '', timeZoneId: 'UTC' });
+  const [form, setForm] = useState({ ...emptySiteForm });
+  const [editingSiteId, setEditingSiteId] = useState<string | null>(null);
+  const [gpsLoading, setGpsLoading] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
 
@@ -43,7 +69,7 @@ export const SitesPage: React.FC = () => {
 
   const { data: sites = [] } = useQuery({
     queryKey: ['sites'],
-    queryFn: () => api.get<{ id: string; code: string; name: string; location?: string; timeZoneId: string; isActive: boolean }[]>('/api/v1/sites'),
+    queryFn: () => api.get<SiteRow[]>('/api/v1/sites'),
   });
   const { data: types = [] } = useQuery({
     queryKey: ['device-types'],
@@ -53,14 +79,108 @@ export const SitesPage: React.FC = () => {
   const canManageTypes = hasPerm('sites.Create') || hasPerm('devices.Create') || hasPerm('sites.Edit') || hasPerm('devices.Edit');
   const canArchiveTypes = hasPerm('sites.Archive') || hasPerm('devices.Archive');
 
-  const addSite = async (e: React.FormEvent) => {
+  const fillGpsLocation = () => {
+    if (!navigator.geolocation) {
+      setErr('Geolocation is not supported by your browser.');
+      return;
+    }
+    setErr(null);
+    setGpsLoading(true);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setForm((f) => ({
+          ...f,
+          latitude: pos.coords.latitude.toFixed(6),
+          longitude: pos.coords.longitude.toFixed(6),
+        }));
+        setMsg('GPS coordinates filled from your device.');
+        setGpsLoading(false);
+      },
+      (geoErr) => {
+        setErr(`Could not read GPS location: ${geoErr.message}`);
+        setGpsLoading(false);
+      },
+      { enableHighAccuracy: true, timeout: 10000 },
+    );
+  };
+
+  const openEditSite = (s: SiteRow) => {
+    setEditingSiteId(s.id);
+    setForm({
+      code: s.code,
+      name: s.name,
+      location: s.location ?? '',
+      latitude: s.latitude != null ? String(s.latitude) : '',
+      longitude: s.longitude != null ? String(s.longitude) : '',
+      description: s.description ?? '',
+      timeZoneId: s.timeZoneId || 'UTC',
+    });
+    setErr(null);
+    setMsg(null);
+  };
+
+  const cancelSiteEdit = () => {
+    setEditingSiteId(null);
+    setForm({ ...emptySiteForm });
+  };
+
+  const saveSite = async (e: React.FormEvent) => {
     e.preventDefault();
     setErr(null);
     setMsg(null);
+
+    const hasLat = form.latitude.trim() !== '';
+    const hasLng = form.longitude.trim() !== '';
+    if (hasLat !== hasLng) {
+      setErr('Provide both Latitude and Longitude together, or leave both blank.');
+      return;
+    }
+    const latitude = hasLat ? Number(form.latitude) : null;
+    const longitude = hasLng ? Number(form.longitude) : null;
+    if (latitude !== null && (Number.isNaN(latitude) || latitude < -90 || latitude > 90)) {
+      setErr('Latitude must be a number between -90 and 90.');
+      return;
+    }
+    if (longitude !== null && (Number.isNaN(longitude) || longitude < -180 || longitude > 180)) {
+      setErr('Longitude must be a number between -180 and 180.');
+      return;
+    }
+
+    const payload = {
+      code: form.code.trim(),
+      name: form.name.trim(),
+      location: form.location.trim() || null,
+      latitude,
+      longitude,
+      description: form.description.trim() || null,
+      timeZoneId: form.timeZoneId.trim() || 'UTC',
+      isActive: true,
+    };
+
     try {
-      await api.post('/api/v1/sites', form);
-      setForm({ code: '', name: '', location: '', timeZoneId: 'UTC' });
-      setMsg('Site added.');
+      if (editingSiteId) {
+        await api.put(`/api/v1/sites/${editingSiteId}`, payload);
+        setMsg(`Site '${payload.name}' updated.`);
+      } else {
+        await api.post('/api/v1/sites', payload);
+        setMsg(`Site '${payload.name}' added.`);
+      }
+      setEditingSiteId(null);
+      setForm({ ...emptySiteForm });
+      await qc.invalidateQueries({ queryKey: ['sites'] });
+    } catch (ex) {
+      setErr((ex as ApiError).detail);
+    }
+  };
+
+  const deleteSite = async (s: SiteRow) => {
+    if (!window.confirm(`Delete site '${s.name}' (${s.code})?`)) return;
+    setErr(null);
+    setMsg(null);
+    try {
+      await api.del(`/api/v1/sites/${s.id}`);
+      if (editingSiteId === s.id) cancelSiteEdit();
+      setMsg(`Site '${s.name}' deleted.`);
       await qc.invalidateQueries({ queryKey: ['sites'] });
     } catch (ex) {
       setErr((ex as ApiError).detail);
@@ -168,25 +288,93 @@ export const SitesPage: React.FC = () => {
           <div className="panel mb-3">
             <div className="panel-header"><span className="fw-semibold">Sites ({sites.length})</span></div>
             <div className="table-responsive">
-              <table className="table table-iot">
-                <thead><tr><th>Code</th><th>Name</th><th>Location</th><th>Timezone</th></tr></thead>
+              <table className="table table-iot table-hover">
+                <thead><tr><th>Site</th><th>Location &amp; GPS</th><th className="text-end">Actions</th></tr></thead>
                 <tbody>
-                  {sites.length === 0 ? <tr><td colSpan={4} className="text-center text-muted py-3">No sites created yet.</td></tr> : sites.map((s) => (
-                    <tr key={s.id}><td className="mono fw-semibold">{s.code}</td><td>{s.name}</td><td className="small text-muted">{s.location ?? '—'}</td><td className="mono small">{s.timeZoneId}</td></tr>
+                  {sites.length === 0 ? <tr><td colSpan={3} className="text-center text-muted py-3">No sites created yet.</td></tr> : sites.map((s) => (
+                    <tr key={s.id}>
+                      <td>
+                        <div className="fw-semibold">{s.name}</div>
+                        <div className="small text-muted mono">{s.code} · {s.timeZoneId}</div>
+                        {(s.deviceCount ?? 0) + (s.brokerCount ?? 0) > 0 && (
+                          <div className="small text-muted">{s.deviceCount ?? 0} dev · {s.brokerCount ?? 0} brk</div>
+                        )}
+                      </td>
+                      <td className="small">
+                        <div>{s.location || <span className="text-muted">—</span>}</div>
+                        {s.latitude != null && s.longitude != null && (
+                          <a
+                            href={`https://www.google.com/maps?q=${s.latitude},${s.longitude}`}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="mono text-decoration-none d-inline-flex align-items-center gap-1 mt-1"
+                            style={{ fontSize: '0.75rem' }}
+                          >
+                            <i className="bi bi-geo-alt-fill text-danger" />
+                            {s.latitude.toFixed(5)}, {s.longitude.toFixed(5)}
+                          </a>
+                        )}
+                      </td>
+                      <td className="text-end text-nowrap">
+                        {hasPerm('sites.Edit') && (
+                          <button type="button" className="btn btn-sm btn-outline-primary me-1" aria-label={`Edit site ${s.name}`} onClick={() => openEditSite(s)}>
+                            Edit
+                          </button>
+                        )}
+                        {hasPerm('sites.Archive') && (
+                          <button type="button" className="btn btn-sm btn-outline-danger" aria-label={`Delete site ${s.name}`} title={`Delete ${s.name}`} onClick={() => deleteSite(s)}>
+                            <i className="bi bi-trash" />
+                          </button>
+                        )}
+                      </td>
+                    </tr>
                   ))}
                 </tbody>
               </table>
             </div>
           </div>
-          {hasPerm('sites.Create') && (
+          {(hasPerm('sites.Create') || (editingSiteId && hasPerm('sites.Edit'))) && (
             <div className="panel">
-              <div className="panel-header"><span className="fw-semibold">Add Site</span></div>
-              <form onSubmit={addSite} className="panel-body">
+              <div className="panel-header">
+                <span className="fw-semibold">{editingSiteId ? `Edit Site (${form.code})` : 'Add Site'}</span>
+                <button type="button" className="btn btn-sm btn-outline-secondary" onClick={fillGpsLocation} disabled={gpsLoading}>
+                  <i className="bi bi-crosshair me-1" /> {gpsLoading ? 'Locating...' : 'Use GPS'}
+                </button>
+              </div>
+              <form onSubmit={saveSite} className="panel-body">
                 <div className="row g-2">
-                  <div className="col-md-4"><input className="form-control form-control-sm mono" required placeholder="FARM_A" value={form.code} onChange={(e) => setForm({ ...form, code: e.target.value })} /></div>
-                  <div className="col-md-5"><input className="form-control form-control-sm" required placeholder="Farm A" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></div>
-                  <div className="col-md-3"><button type="submit" className="btn btn-sm btn-accent w-100">Add</button></div>
-                  <div className="col-12"><input className="form-control form-control-sm" placeholder="Location (optional)" value={form.location} onChange={(e) => setForm({ ...form, location: e.target.value })} /></div>
+                  <div className="col-md-5">
+                    <label className="form-label small fw-semibold mb-1">Code *</label>
+                    <input className="form-control form-control-sm mono" required disabled={!!editingSiteId} placeholder="FARM_A" value={form.code} onChange={(e) => setForm({ ...form, code: e.target.value })} />
+                  </div>
+                  <div className="col-md-7">
+                    <label className="form-label small fw-semibold mb-1">Name *</label>
+                    <input className="form-control form-control-sm" required placeholder="Farm A" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
+                  </div>
+                  <div className="col-md-7">
+                    <label className="form-label small mb-1">Location / Address</label>
+                    <input className="form-control form-control-sm" placeholder="Village / Area name" value={form.location} onChange={(e) => setForm({ ...form, location: e.target.value })} />
+                  </div>
+                  <div className="col-md-5">
+                    <label className="form-label small mb-1">Timezone</label>
+                    <input className="form-control form-control-sm mono" placeholder="Asia/Kolkata" value={form.timeZoneId} onChange={(e) => setForm({ ...form, timeZoneId: e.target.value })} />
+                  </div>
+                  <div className="col-6">
+                    <label className="form-label small mb-1">Latitude</label>
+                    <input type="number" step="any" min={-90} max={90} className="form-control form-control-sm mono" placeholder="23.0225" value={form.latitude} onChange={(e) => setForm({ ...form, latitude: e.target.value })} />
+                  </div>
+                  <div className="col-6">
+                    <label className="form-label small mb-1">Longitude</label>
+                    <input type="number" step="any" min={-180} max={180} className="form-control form-control-sm mono" placeholder="72.5714" value={form.longitude} onChange={(e) => setForm({ ...form, longitude: e.target.value })} />
+                  </div>
+                </div>
+                <div className="d-flex justify-content-end gap-2 mt-3">
+                  {editingSiteId && (
+                    <button type="button" className="btn btn-sm btn-light" onClick={cancelSiteEdit}>Cancel</button>
+                  )}
+                  <button type="submit" className="btn btn-sm btn-accent">
+                    {editingSiteId ? 'Save Changes' : 'Add Site'}
+                  </button>
                 </div>
               </form>
             </div>

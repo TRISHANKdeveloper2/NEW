@@ -25,7 +25,15 @@ public static class AdminEndpoints
     public sealed record SaveRoleRequest(
         string Code, string Name, string Description, List<string> Permissions, int? Version = null);
 
-    public sealed record SaveSiteRequest(string Code, string Name, string? Location, string? Description, string? TimeZoneId, bool IsActive = true);
+    public sealed record SaveSiteRequest(
+        string Code,
+        string Name,
+        string? Location,
+        string? Description,
+        string? TimeZoneId,
+        bool IsActive = true,
+        double? Latitude = null,
+        double? Longitude = null);
 
     public sealed record SaveDeviceTypeRequest(
         string Code,
@@ -660,6 +668,17 @@ public static class AdminEndpoints
     {
         var sites = app.MapGroup("/api/v1/sites").WithTags("Sites").RequireAuthorization();
 
+        static string? ValidateLatLng(double? lat, double? lng)
+        {
+            if (lat.HasValue != lng.HasValue)
+                return "Provide both Latitude and Longitude together, or leave both blank.";
+            if (lat.HasValue && (double.IsNaN(lat.Value) || double.IsInfinity(lat.Value) || lat.Value < -90 || lat.Value > 90))
+                return "Latitude must be between -90 and 90.";
+            if (lng.HasValue && (double.IsNaN(lng.Value) || double.IsInfinity(lng.Value) || lng.Value < -180 || lng.Value > 180))
+                return "Longitude must be between -180 and 180.";
+            return null;
+        }
+
         sites.MapGet("/", async (HttpContext http, MongoContext mongo) =>
         {
             var access = http.GetAccessContext();
@@ -667,13 +686,39 @@ public static class AdminEndpoints
 
             var filter = Builders<SiteDocument>.Filter.Eq(s => s.IsArchived, false) & access.SiteScopeFilter();
             var items = await mongo.Sites.Find(filter).SortBy(s => s.Name).ToListAsync(http.RequestAborted);
-            return Results.Ok(items);
+            var devices = await mongo.Devices.Find(d => !d.IsArchived).Project(d => d.SiteId).ToListAsync(http.RequestAborted);
+            var brokers = await mongo.Brokers.Find(b => !b.IsArchived).Project(b => b.SiteId).ToListAsync(http.RequestAborted);
+
+            return Results.Ok(items.Select(s => new
+            {
+                s.Id,
+                s.Code,
+                s.Name,
+                s.Location,
+                s.Latitude,
+                s.Longitude,
+                s.Description,
+                s.TimeZoneId,
+                s.IsActive,
+                s.Version,
+                s.CreatedAtUtc,
+                s.UpdatedAtUtc,
+                deviceCount = devices.Count(sid => sid == s.Id),
+                brokerCount = brokers.Count(sid => sid == s.Id)
+            }));
         });
 
         sites.MapPost("/", async (SaveSiteRequest req, HttpContext http, MongoContext mongo, AuditService audit) =>
         {
             var access = http.GetAccessContext();
             if (!access.HasPermission("sites.Create")) return HttpContextAccessExtensions.ForbiddenProblem("Missing permission: sites.Create");
+
+            if (string.IsNullOrWhiteSpace(req.Code) || string.IsNullOrWhiteSpace(req.Name))
+                return Results.Problem(title: "Validation Error", detail: "Site code and name are required.", statusCode: 400);
+
+            var coordErr = ValidateLatLng(req.Latitude, req.Longitude);
+            if (coordErr is not null)
+                return Results.Problem(title: "Invalid Coordinates", detail: coordErr, statusCode: 400);
 
             var norm = req.Code.Trim().ToUpperInvariant().Replace(' ', '_');
             var site = new SiteDocument
@@ -682,6 +727,8 @@ public static class AdminEndpoints
                 NormalizedCode = norm,
                 Name = req.Name.Trim(),
                 Location = req.Location?.Trim(),
+                Latitude = req.Latitude,
+                Longitude = req.Longitude,
                 Description = req.Description?.Trim(),
                 TimeZoneId = string.IsNullOrWhiteSpace(req.TimeZoneId) ? "UTC" : req.TimeZoneId.Trim(),
                 IsActive = req.IsActive
@@ -694,7 +741,8 @@ public static class AdminEndpoints
             {
                 return Results.Problem(title: "Duplicate Site", detail: $"Site code '{norm}' already exists.", statusCode: 409);
             }
-            await audit.LogAsync(access.UserId, access.Username, "SiteCreated", "Sites", "Success", "Site", site.Id, site.Id);
+            await audit.LogAsync(access.UserId, access.Username, "SiteCreated", "Sites", "Success", "Site", site.Id, site.Id,
+                changes: new { site.Code, site.Name, site.Location, site.Latitude, site.Longitude });
             return Results.Created($"/api/v1/sites/{site.Id}", site);
         });
 
@@ -704,16 +752,29 @@ public static class AdminEndpoints
             if (!access.HasPermission("sites.Edit") || !access.CanAccessSite(id))
                 return HttpContextAccessExtensions.ForbiddenProblem("Cannot edit this site.");
 
-            await mongo.Sites.UpdateOneAsync(s => s.Id == id && !s.IsArchived,
+            if (string.IsNullOrWhiteSpace(req.Name))
+                return Results.Problem(title: "Validation Error", detail: "Site name is required.", statusCode: 400);
+
+            var coordErr = ValidateLatLng(req.Latitude, req.Longitude);
+            if (coordErr is not null)
+                return Results.Problem(title: "Invalid Coordinates", detail: coordErr, statusCode: 400);
+
+            var res = await mongo.Sites.UpdateOneAsync(s => s.Id == id && !s.IsArchived,
                 Builders<SiteDocument>.Update
                     .Set(s => s.Name, req.Name.Trim())
                     .Set(s => s.Location, req.Location?.Trim())
+                    .Set(s => s.Latitude, req.Latitude)
+                    .Set(s => s.Longitude, req.Longitude)
                     .Set(s => s.Description, req.Description?.Trim())
                     .Set(s => s.TimeZoneId, string.IsNullOrWhiteSpace(req.TimeZoneId) ? "UTC" : req.TimeZoneId.Trim())
                     .Set(s => s.IsActive, req.IsActive)
                     .Set(s => s.UpdatedAtUtc, DateTime.UtcNow)
-                    .Inc(s => s.Version, 1));
-            await audit.LogAsync(access.UserId, access.Username, "SiteUpdated", "Sites", "Success", "Site", id, id);
+                    .Inc(s => s.Version, 1),
+                cancellationToken: http.RequestAborted);
+            if (res.MatchedCount == 0) return HttpContextAccessExtensions.NotFoundProblem("Site not found.");
+
+            await audit.LogAsync(access.UserId, access.Username, "SiteUpdated", "Sites", "Success", "Site", id, id,
+                changes: new { req.Name, req.Location, req.Latitude, req.Longitude });
             return Results.Ok(new { message = "Site updated." });
         });
 
@@ -721,10 +782,30 @@ public static class AdminEndpoints
         {
             var access = http.GetAccessContext();
             if (!access.HasPermission("sites.Archive") || !access.CanAccessSite(id))
-                return HttpContextAccessExtensions.ForbiddenProblem("Cannot archive this site.");
-            await mongo.Sites.UpdateOneAsync(s => s.Id == id, Builders<SiteDocument>.Update.Set(s => s.IsArchived, true).Set(s => s.IsActive, false));
-            await audit.LogAsync(access.UserId, access.Username, "SiteArchived", "Sites", "Success", "Site", id, id);
-            return Results.Ok(new { message = "Site archived." });
+                return HttpContextAccessExtensions.ForbiddenProblem("Cannot delete this site.");
+
+            var existing = await mongo.Sites.Find(s => s.Id == id && !s.IsArchived).FirstOrDefaultAsync(http.RequestAborted);
+            if (existing is null) return HttpContextAccessExtensions.NotFoundProblem("Site not found.");
+
+            var activeDevices = await mongo.Devices.CountDocumentsAsync(d => !d.IsArchived && d.SiteId == id, cancellationToken: http.RequestAborted);
+            var activeBrokers = await mongo.Brokers.CountDocumentsAsync(b => !b.IsArchived && b.SiteId == id, cancellationToken: http.RequestAborted);
+            if (activeDevices > 0 || activeBrokers > 0)
+            {
+                return Results.Problem(
+                    title: "Site In Use",
+                    detail: $"Cannot delete '{existing.Name}' because {activeDevices} active device(s) and {activeBrokers} active broker(s) belong to it. Reassign or archive them first.",
+                    statusCode: 409);
+            }
+
+            await mongo.Sites.UpdateOneAsync(s => s.Id == id,
+                Builders<SiteDocument>.Update
+                    .Set(s => s.IsArchived, true)
+                    .Set(s => s.IsActive, false)
+                    .Set(s => s.UpdatedAtUtc, DateTime.UtcNow),
+                cancellationToken: http.RequestAborted);
+            await audit.LogAsync(access.UserId, access.Username, "SiteArchived", "Sites", "Success", "Site", id, id,
+                summary: $"Deleted/archived site '{existing.Name}' ({existing.Code})");
+            return Results.Ok(new { message = "Site deleted." });
         });
 
         var types = app.MapGroup("/api/v1/device-types").WithTags("DeviceTypes").RequireAuthorization();
