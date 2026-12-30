@@ -27,6 +27,7 @@ interface DeviceDetailResp {
     brokerId: number;
     brokerName?: string | null;
     brokerTls: boolean;
+    isSimulated?: boolean;
     telemetryTopic: string;
     commandTopic?: string | null;
     statusTopic?: string | null;
@@ -226,6 +227,14 @@ export const DeviceDetailPage: React.FC = () => {
             {device.operationalState && <StatusBadge state={device.operationalState} />}
             {device.hasFault && <StatusBadge state="Fault" label={device.faultCode ?? 'Fault'} />}
             {device.lastMessageWasRetained && <span className="badge text-bg-warning">Last reading retained</span>}
+            {device.isSimulated && (
+              <>
+                <span className="badge text-bg-info">Simulated (Bench)</span>
+                <a href="/virtual-device.html" target="_blank" rel="noreferrer" className="btn btn-sm btn-outline-info py-0">
+                  Open Virtual ESP32 ↗
+                </a>
+              </>
+            )}
             <span className="text-muted small">{device.deviceTypeName} · {device.siteName ?? 'Unassigned Site'}</span>
           </div>
         </div>
