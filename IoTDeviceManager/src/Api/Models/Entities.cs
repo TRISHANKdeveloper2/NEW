@@ -450,13 +450,17 @@ public class DeviceTypeDocument
     public string Code { get; set; } = "";
     public string NormalizedCode { get; set; } = "";
     public string Name { get; set; } = "";
+    public string? Description { get; set; }
     public string Category { get; set; } = "Sensor"; // Actuator | Sensor | Meter | Custom
     public bool SupportsCommands { get; set; } = false;
     public List<string> DefaultCommands { get; set; } = [];
     public Dictionary<string, string> DefaultUnits { get; set; } = new();
+    public Dictionary<string, string> DefaultMappings { get; set; } = new();
     public bool IsBuiltIn { get; set; } = false;
     public bool IsArchived { get; set; } = false;
+    public int Version { get; set; } = 1;
     public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
+    public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;
 }
 
 public class AlertRuleDocument

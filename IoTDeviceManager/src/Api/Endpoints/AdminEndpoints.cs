@@ -27,7 +27,15 @@ public static class AdminEndpoints
 
     public sealed record SaveSiteRequest(string Code, string Name, string? Location, string? Description, string? TimeZoneId, bool IsActive = true);
 
-    public sealed record SaveDeviceTypeRequest(string Code, string Name, string Category, bool SupportsCommands, List<string>? DefaultCommands, Dictionary<string, string>? DefaultUnits);
+    public sealed record SaveDeviceTypeRequest(
+        string Code,
+        string Name,
+        string Category,
+        bool SupportsCommands,
+        List<string>? DefaultCommands = null,
+        Dictionary<string, string>? DefaultUnits = null,
+        Dictionary<string, string>? DefaultMappings = null,
+        string? Description = null);
 
     public static void MapAdminEndpoints(this IEndpointRouteBuilder app)
     {
@@ -720,30 +728,144 @@ public static class AdminEndpoints
         });
 
         var types = app.MapGroup("/api/v1/device-types").WithTags("DeviceTypes").RequireAuthorization();
+
         types.MapGet("/", async (HttpContext http, MongoContext mongo) =>
         {
             var items = await mongo.DeviceTypes.Find(t => !t.IsArchived).SortBy(t => t.Name).ToListAsync(http.RequestAborted);
-            return Results.Ok(items);
+            var devices = await mongo.Devices.Find(d => !d.IsArchived)
+                .Project(d => new { d.DeviceTypeId, d.DeviceTypeName })
+                .ToListAsync(http.RequestAborted);
+
+            return Results.Ok(items.Select(t => new
+            {
+                t.Id,
+                t.Code,
+                t.Name,
+                t.Description,
+                t.Category,
+                t.SupportsCommands,
+                t.DefaultCommands,
+                t.DefaultUnits,
+                t.DefaultMappings,
+                t.IsBuiltIn,
+                t.Version,
+                t.CreatedAtUtc,
+                t.UpdatedAtUtc,
+                assignedDeviceCount = devices.Count(d => d.DeviceTypeId == t.Id || (string.IsNullOrEmpty(d.DeviceTypeId) && string.Equals(d.DeviceTypeName, t.Name, StringComparison.OrdinalIgnoreCase)))
+            }));
         });
 
-        types.MapPost("/", async (SaveDeviceTypeRequest req, HttpContext http, MongoContext mongo) =>
+        types.MapGet("/{id}", async (string id, HttpContext http, MongoContext mongo) =>
+        {
+            var t = await mongo.DeviceTypes.Find(x => x.Id == id && !x.IsArchived).FirstOrDefaultAsync(http.RequestAborted);
+            return t is null ? HttpContextAccessExtensions.NotFoundProblem("Device type not found.") : Results.Ok(t);
+        });
+
+        types.MapPost("/", async (SaveDeviceTypeRequest req, HttpContext http, MongoContext mongo, AuditService audit) =>
         {
             var access = http.GetAccessContext();
-            if (!access.HasPermission("sites.Create")) return HttpContextAccessExtensions.ForbiddenProblem("Missing permission: sites.Create");
-            var norm = req.Code.Trim().ToUpperInvariant().Replace(' ', '_');
+            if (!access.HasPermission("sites.Create") && !access.HasPermission("devices.Create"))
+                return HttpContextAccessExtensions.ForbiddenProblem("Missing permission: sites.Create or devices.Create");
+
+            if (string.IsNullOrWhiteSpace(req.Code) || string.IsNullOrWhiteSpace(req.Name))
+                return Results.Problem(title: "Validation Error", detail: "Device type code and name are required.", statusCode: 400);
+
+            var norm = req.Code.Trim().ToUpperInvariant().Replace(' ', '_').Replace('-', '_');
+            var normalizedCommands = (req.DefaultCommands ?? [])
+                .Where(c => !string.IsNullOrWhiteSpace(c))
+                .Select(c => c.Trim().ToUpperInvariant())
+                .Distinct()
+                .ToList();
+
             var doc = new DeviceTypeDocument
             {
                 Code = norm,
                 NormalizedCode = norm,
                 Name = req.Name.Trim(),
-                Category = req.Category,
+                Description = req.Description?.Trim(),
+                Category = string.IsNullOrWhiteSpace(req.Category) ? "Custom" : req.Category.Trim(),
                 SupportsCommands = req.SupportsCommands,
-                DefaultCommands = req.DefaultCommands ?? [],
+                DefaultCommands = req.SupportsCommands ? normalizedCommands : [],
                 DefaultUnits = req.DefaultUnits ?? new(),
-                IsBuiltIn = false
+                DefaultMappings = req.DefaultMappings ?? new(),
+                IsBuiltIn = false,
+                CreatedAtUtc = DateTime.UtcNow,
+                UpdatedAtUtc = DateTime.UtcNow
             };
-            await mongo.DeviceTypes.InsertOneAsync(doc, cancellationToken: http.RequestAborted);
+
+            try
+            {
+                await mongo.DeviceTypes.InsertOneAsync(doc, cancellationToken: http.RequestAborted);
+            }
+            catch (MongoWriteException ex) when (ex.WriteError.Category == ServerErrorCategory.DuplicateKey)
+            {
+                return Results.Problem(title: "Duplicate Device Type", detail: $"Device type code '{norm}' already exists.", statusCode: 409);
+            }
+
+            await audit.LogAsync(access.UserId, access.Username, "DeviceTypeCreated", "Devices", "Success", "DeviceType", doc.Id,
+                summary: $"Created dynamic device type '{doc.Name}' ({doc.Code})",
+                changes: new { doc.Code, doc.Name, doc.Category, doc.SupportsCommands, doc.DefaultCommands });
             return Results.Created($"/api/v1/device-types/{doc.Id}", doc);
+        });
+
+        types.MapPut("/{id}", async (string id, SaveDeviceTypeRequest req, HttpContext http, MongoContext mongo, AuditService audit) =>
+        {
+            var access = http.GetAccessContext();
+            if (!access.HasPermission("sites.Edit") && !access.HasPermission("devices.Edit"))
+                return HttpContextAccessExtensions.ForbiddenProblem("Missing permission: sites.Edit or devices.Edit");
+
+            var existing = await mongo.DeviceTypes.Find(t => t.Id == id && !t.IsArchived).FirstOrDefaultAsync(http.RequestAborted);
+            if (existing is null) return HttpContextAccessExtensions.NotFoundProblem("Device type not found.");
+            if (string.IsNullOrWhiteSpace(req.Name))
+                return Results.Problem(title: "Validation Error", detail: "Device type name is required.", statusCode: 400);
+
+            var normalizedCommands = (req.DefaultCommands ?? [])
+                .Where(c => !string.IsNullOrWhiteSpace(c))
+                .Select(c => c.Trim().ToUpperInvariant())
+                .Distinct()
+                .ToList();
+
+            var upd = Builders<DeviceTypeDocument>.Update
+                .Set(t => t.Name, req.Name.Trim())
+                .Set(t => t.Description, req.Description?.Trim())
+                .Set(t => t.Category, string.IsNullOrWhiteSpace(req.Category) ? existing.Category : req.Category.Trim())
+                .Set(t => t.SupportsCommands, req.SupportsCommands)
+                .Set(t => t.DefaultCommands, req.SupportsCommands ? normalizedCommands : [])
+                .Set(t => t.DefaultUnits, req.DefaultUnits ?? new())
+                .Set(t => t.DefaultMappings, req.DefaultMappings ?? new())
+                .Set(t => t.UpdatedAtUtc, DateTime.UtcNow)
+                .Inc(t => t.Version, 1);
+
+            await mongo.DeviceTypes.UpdateOneAsync(t => t.Id == id, upd, cancellationToken: http.RequestAborted);
+            await audit.LogAsync(access.UserId, access.Username, "DeviceTypeUpdated", "Devices", "Success", "DeviceType", id,
+                summary: $"Updated device type '{req.Name.Trim()}' ({existing.Code})",
+                changes: new { req.Name, req.Category, req.SupportsCommands, normalizedCommands });
+            return Results.Ok(new { message = "Device type updated." });
+        });
+
+        types.MapDelete("/{id}", async (string id, HttpContext http, MongoContext mongo, AuditService audit) =>
+        {
+            var access = http.GetAccessContext();
+            if (!access.HasPermission("sites.Archive") && !access.HasPermission("devices.Archive"))
+                return HttpContextAccessExtensions.ForbiddenProblem("Missing permission: sites.Archive or devices.Archive");
+
+            var existing = await mongo.DeviceTypes.Find(t => t.Id == id && !t.IsArchived).FirstOrDefaultAsync(http.RequestAborted);
+            if (existing is null) return HttpContextAccessExtensions.NotFoundProblem("Device type not found.");
+            if (existing.IsBuiltIn)
+                return Results.Problem(title: "Protected Device Type", detail: "Built-in device types cannot be archived (you can edit their defaults or create a new custom type).", statusCode: 400);
+
+            var inUse = await mongo.Devices.CountDocumentsAsync(d =>
+                !d.IsArchived && (d.DeviceTypeId == id || (string.IsNullOrEmpty(d.DeviceTypeId) && d.DeviceTypeName == existing.Name)),
+                cancellationToken: http.RequestAborted);
+            if (inUse > 0)
+                return Results.Problem(title: "Device Type In Use", detail: $"Cannot archive '{existing.Name}' because {inUse} active device(s) use it.", statusCode: 409);
+
+            await mongo.DeviceTypes.UpdateOneAsync(t => t.Id == id,
+                Builders<DeviceTypeDocument>.Update.Set(t => t.IsArchived, true).Set(t => t.UpdatedAtUtc, DateTime.UtcNow),
+                cancellationToken: http.RequestAborted);
+            await audit.LogAsync(access.UserId, access.Username, "DeviceTypeArchived", "Devices", "Success", "DeviceType", id,
+                summary: $"Archived device type '{existing.Name}' ({existing.Code})");
+            return Results.Ok(new { message = "Device type archived." });
         });
     }
 }

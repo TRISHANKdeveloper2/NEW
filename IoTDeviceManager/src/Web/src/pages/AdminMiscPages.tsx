@@ -4,11 +4,42 @@ import { api, ApiError, formatUtc } from '../api';
 import { useAuth } from '../auth';
 import { StatusBadge } from '../components/StatusBadge';
 
+interface DeviceTypeRow {
+  id: string;
+  code: string;
+  name: string;
+  description?: string | null;
+  category: string;
+  supportsCommands: boolean;
+  defaultCommands: string[];
+  defaultUnits: Record<string, string>;
+  defaultMappings: Record<string, string>;
+  isBuiltIn: boolean;
+  assignedDeviceCount?: number;
+}
+
+const emptyTypeForm = {
+  code: '',
+  name: '',
+  description: '',
+  category: 'Sensor',
+  supportsCommands: false,
+  commandsText: '',
+  unitsText: '{}',
+  mappingsText: '{}',
+};
+
 export const SitesPage: React.FC = () => {
   const { hasPerm } = useAuth();
   const qc = useQueryClient();
   const [form, setForm] = useState({ code: '', name: '', location: '', timeZoneId: 'UTC' });
   const [err, setErr] = useState<string | null>(null);
+  const [msg, setMsg] = useState<string | null>(null);
+
+  const [showTypeForm, setShowTypeForm] = useState(false);
+  const [editingTypeId, setEditingTypeId] = useState<string | null>(null);
+  const [typeForm, setTypeForm] = useState({ ...emptyTypeForm });
+  const [savingType, setSavingType] = useState(false);
 
   const { data: sites = [] } = useQuery({
     queryKey: ['sites'],
@@ -16,16 +47,112 @@ export const SitesPage: React.FC = () => {
   });
   const { data: types = [] } = useQuery({
     queryKey: ['device-types'],
-    queryFn: () => api.get<{ id: string; code: string; name: string; category: string; supportsCommands: boolean; isBuiltIn: boolean }[]>('/api/v1/device-types'),
+    queryFn: () => api.get<DeviceTypeRow[]>('/api/v1/device-types'),
   });
+
+  const canManageTypes = hasPerm('sites.Create') || hasPerm('devices.Create') || hasPerm('sites.Edit') || hasPerm('devices.Edit');
+  const canArchiveTypes = hasPerm('sites.Archive') || hasPerm('devices.Archive');
 
   const addSite = async (e: React.FormEvent) => {
     e.preventDefault();
     setErr(null);
+    setMsg(null);
     try {
       await api.post('/api/v1/sites', form);
       setForm({ code: '', name: '', location: '', timeZoneId: 'UTC' });
+      setMsg('Site added.');
       await qc.invalidateQueries({ queryKey: ['sites'] });
+    } catch (ex) {
+      setErr((ex as ApiError).detail);
+    }
+  };
+
+  const openNewType = () => {
+    setEditingTypeId(null);
+    setTypeForm({ ...emptyTypeForm });
+    setErr(null);
+    setMsg(null);
+    setShowTypeForm(true);
+  };
+
+  const openEditType = (t: DeviceTypeRow) => {
+    setEditingTypeId(t.id);
+    setTypeForm({
+      code: t.code,
+      name: t.name,
+      description: t.description ?? '',
+      category: t.category,
+      supportsCommands: t.supportsCommands,
+      commandsText: (t.defaultCommands ?? []).join(', '),
+      unitsText: JSON.stringify(t.defaultUnits ?? {}, null, 2),
+      mappingsText: JSON.stringify(t.defaultMappings ?? {}, null, 2),
+    });
+    setErr(null);
+    setMsg(null);
+    setShowTypeForm(true);
+  };
+
+  const saveDeviceType = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErr(null);
+    setMsg(null);
+
+    let defaultUnits: Record<string, string> = {};
+    let defaultMappings: Record<string, string> = {};
+    try {
+      defaultUnits = JSON.parse(typeForm.unitsText || '{}');
+    } catch {
+      setErr('Default Units must be valid JSON (e.g. {"voltage":"V","temperature":"°C"}).');
+      return;
+    }
+    try {
+      defaultMappings = JSON.parse(typeForm.mappingsText || '{}');
+    } catch {
+      setErr('Default Field Mappings must be valid JSON (e.g. {"deviceId":"id","temperature":"data.tempC"}).');
+      return;
+    }
+
+    const defaultCommands = typeForm.supportsCommands
+      ? typeForm.commandsText.split(',').map((s) => s.trim().toUpperCase()).filter(Boolean)
+      : [];
+
+    setSavingType(true);
+    try {
+      const payload = {
+        code: typeForm.code.trim(),
+        name: typeForm.name.trim(),
+        description: typeForm.description.trim() || null,
+        category: typeForm.category,
+        supportsCommands: typeForm.supportsCommands,
+        defaultCommands,
+        defaultUnits,
+        defaultMappings,
+      };
+      if (editingTypeId) {
+        await api.put(`/api/v1/device-types/${editingTypeId}`, payload);
+        setMsg(`Device type '${payload.name}' updated.`);
+      } else {
+        await api.post('/api/v1/device-types', payload);
+        setMsg(`Dynamic device type '${payload.name}' created.`);
+      }
+      setShowTypeForm(false);
+      setEditingTypeId(null);
+      await qc.invalidateQueries({ queryKey: ['device-types'] });
+    } catch (ex) {
+      setErr((ex as ApiError).detail);
+    } finally {
+      setSavingType(false);
+    }
+  };
+
+  const archiveType = async (t: DeviceTypeRow) => {
+    if (!window.confirm(`Archive custom device type '${t.name}'?`)) return;
+    setErr(null);
+    setMsg(null);
+    try {
+      await api.del(`/api/v1/device-types/${t.id}`);
+      setMsg(`Device type '${t.name}' archived.`);
+      await qc.invalidateQueries({ queryKey: ['device-types'] });
     } catch (ex) {
       setErr((ex as ApiError).detail);
     }
@@ -33,10 +160,11 @@ export const SitesPage: React.FC = () => {
 
   return (
     <div>
-      <h1 className="h4 fw-bold mb-3">Site Master &amp; Device Types</h1>
+      <h1 className="h4 fw-bold mb-3">Site Master &amp; Dynamic Device Types</h1>
       {err && <div className="alert alert-danger small py-2">{err}</div>}
+      {msg && <div className="alert alert-success small py-2">{msg}</div>}
       <div className="row g-3">
-        <div className="col-lg-7">
+        <div className="col-lg-5">
           <div className="panel mb-3">
             <div className="panel-header"><span className="fw-semibold">Sites ({sites.length})</span></div>
             <div className="table-responsive">
@@ -55,27 +183,127 @@ export const SitesPage: React.FC = () => {
               <div className="panel-header"><span className="fw-semibold">Add Site</span></div>
               <form onSubmit={addSite} className="panel-body">
                 <div className="row g-2">
-                  <div className="col-md-3"><input className="form-control form-control-sm mono" required placeholder="FARM_A" value={form.code} onChange={(e) => setForm({ ...form, code: e.target.value })} /></div>
-                  <div className="col-md-4"><input className="form-control form-control-sm" required placeholder="Farm A" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></div>
-                  <div className="col-md-3"><input className="form-control form-control-sm" placeholder="Location" value={form.location} onChange={(e) => setForm({ ...form, location: e.target.value })} /></div>
-                  <div className="col-md-2"><button type="submit" className="btn btn-sm btn-accent w-100">Add</button></div>
+                  <div className="col-md-4"><input className="form-control form-control-sm mono" required placeholder="FARM_A" value={form.code} onChange={(e) => setForm({ ...form, code: e.target.value })} /></div>
+                  <div className="col-md-5"><input className="form-control form-control-sm" required placeholder="Farm A" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></div>
+                  <div className="col-md-3"><button type="submit" className="btn btn-sm btn-accent w-100">Add</button></div>
+                  <div className="col-12"><input className="form-control form-control-sm" placeholder="Location (optional)" value={form.location} onChange={(e) => setForm({ ...form, location: e.target.value })} /></div>
                 </div>
               </form>
             </div>
           )}
         </div>
-        <div className="col-lg-5">
+        <div className="col-lg-7">
+          {showTypeForm && (
+            <div className="panel mb-3">
+              <div className="panel-header">
+                <span className="fw-semibold">{editingTypeId ? 'Edit Device Type Template' : 'New Dynamic Device Type'}</span>
+                <button type="button" className="btn-close" aria-label="Close" onClick={() => setShowTypeForm(false)} />
+              </div>
+              <form onSubmit={saveDeviceType} className="panel-body">
+                <div className="row g-2">
+                  <div className="col-md-4">
+                    <label className="form-label small fw-semibold mb-1">Code *</label>
+                    <input className="form-control form-control-sm mono" required disabled={!!editingTypeId} placeholder="SOLAR_INVERTER" value={typeForm.code} onChange={(e) => setTypeForm({ ...typeForm, code: e.target.value })} />
+                  </div>
+                  <div className="col-md-5">
+                    <label className="form-label small fw-semibold mb-1">Display Name *</label>
+                    <input className="form-control form-control-sm" required placeholder="Solar Inverter" value={typeForm.name} onChange={(e) => setTypeForm({ ...typeForm, name: e.target.value })} />
+                  </div>
+                  <div className="col-md-3">
+                    <label className="form-label small fw-semibold mb-1">Category</label>
+                    <select className="form-select form-select-sm" value={typeForm.category} onChange={(e) => setTypeForm({ ...typeForm, category: e.target.value })}>
+                      <option value="Sensor">Sensor</option>
+                      <option value="Actuator">Actuator</option>
+                      <option value="Meter">Meter</option>
+                      <option value="Custom">Custom</option>
+                    </select>
+                  </div>
+                  <div className="col-12">
+                    <label className="form-label small mb-1">Description (optional)</label>
+                    <input className="form-control form-control-sm" placeholder="Grid-tie PV inverter reporting kW, voltage, and fault code" value={typeForm.description} onChange={(e) => setTypeForm({ ...typeForm, description: e.target.value })} />
+                  </div>
+                  <div className="col-md-5 d-flex align-items-center pt-2">
+                    <div className="form-check form-switch">
+                      <input id="dt-cmd-sw" type="checkbox" className="form-check-input" checked={typeForm.supportsCommands} onChange={(e) => setTypeForm({ ...typeForm, supportsCommands: e.target.checked })} />
+                      <label htmlFor="dt-cmd-sw" className="form-check-label small fw-semibold">Supports commands</label>
+                    </div>
+                  </div>
+                  {typeForm.supportsCommands && (
+                    <div className="col-md-7">
+                      <label className="form-label small mb-1">Default Commands (comma-separated)</label>
+                      <input className="form-control form-control-sm mono" placeholder="START, STOP, RESET_FAULT" value={typeForm.commandsText} onChange={(e) => setTypeForm({ ...typeForm, commandsText: e.target.value })} />
+                    </div>
+                  )}
+                  <div className="col-md-6">
+                    <label className="form-label small fw-semibold mb-1">Default Units (JSON)</label>
+                    <textarea rows={3} className="form-control form-control-sm mono" placeholder='{"voltage":"V","power":"kW"}' value={typeForm.unitsText} onChange={(e) => setTypeForm({ ...typeForm, unitsText: e.target.value })} />
+                  </div>
+                  <div className="col-md-6">
+                    <label className="form-label small fw-semibold mb-1">Default Field Mappings (JSON)</label>
+                    <textarea rows={3} className="form-control form-control-sm mono" placeholder='{"deviceId":"id","power":"data.kw"}' value={typeForm.mappingsText} onChange={(e) => setTypeForm({ ...typeForm, mappingsText: e.target.value })} />
+                  </div>
+                </div>
+                <div className="d-flex justify-content-end gap-2 mt-3">
+                  <button type="button" className="btn btn-sm btn-light" onClick={() => setShowTypeForm(false)}>Cancel</button>
+                  <button type="submit" className="btn btn-sm btn-accent" disabled={savingType}>
+                    {savingType ? 'Saving...' : editingTypeId ? 'Save Changes' : 'Create Device Type'}
+                  </button>
+                </div>
+              </form>
+            </div>
+          )}
+
           <div className="panel">
-            <div className="panel-header"><span className="fw-semibold">Device Types ({types.length})</span></div>
+            <div className="panel-header">
+              <div>
+                <span className="fw-semibold">Device Types ({types.length})</span>
+                <div className="small text-muted">Templates auto-fill commands, units, and JSON mappings in the Add Device Wizard.</div>
+              </div>
+              {canManageTypes && (
+                <button type="button" className="btn btn-sm btn-accent" onClick={openNewType}>
+                  <i className="bi bi-plus-lg me-1" /> New Type
+                </button>
+              )}
+            </div>
             <div className="table-responsive">
-              <table className="table table-iot">
-                <thead><tr><th>Name</th><th>Category</th><th>Actuation</th></tr></thead>
+              <table className="table table-iot table-hover">
+                <thead><tr><th>Name</th><th>Category</th><th>Actuation / Commands</th><th>Devices</th><th className="text-end">Actions</th></tr></thead>
                 <tbody>
                   {types.map((t) => (
                     <tr key={t.id}>
-                      <td><div className="fw-semibold">{t.name}</div><div className="small text-muted mono">{t.code}</div></td>
-                      <td>{t.category}</td>
-                      <td>{t.supportsCommands ? <span className="badge text-bg-info-subtle text-info-emphasis border">Commands</span> : <span className="badge text-bg-light border">Read-only</span>}</td>
+                      <td>
+                        <div className="fw-semibold">
+                          {t.name}{' '}
+                          {t.isBuiltIn ? <span className="badge text-bg-light border fw-normal">Built-in</span> : <span className="badge text-bg-success-subtle text-success border fw-normal">Custom</span>}
+                        </div>
+                        <div className="small text-muted mono">{t.code}</div>
+                        {t.description && <div className="small text-muted">{t.description}</div>}
+                      </td>
+                      <td className="small">{t.category}</td>
+                      <td className="small">
+                        {t.supportsCommands ? (
+                          <div className="d-flex flex-wrap gap-1">
+                            {(t.defaultCommands?.length ? t.defaultCommands : ['Commands']).map((c) => (
+                              <span key={c} className="badge text-bg-info-subtle text-info-emphasis border mono">{c}</span>
+                            ))}
+                          </div>
+                        ) : (
+                          <span className="badge text-bg-light border">Read-only</span>
+                        )}
+                      </td>
+                      <td className="small">{t.assignedDeviceCount ?? 0}</td>
+                      <td className="text-end text-nowrap">
+                        {canManageTypes && (
+                          <button type="button" className="btn btn-sm btn-outline-primary me-1" aria-label={`Edit device type ${t.name}`} onClick={() => openEditType(t)}>
+                            Edit
+                          </button>
+                        )}
+                        {!t.isBuiltIn && canArchiveTypes && (
+                          <button type="button" className="btn btn-sm btn-outline-danger" aria-label={`Archive device type ${t.name}`} title={`Archive ${t.name}`} onClick={() => archiveType(t)}>
+                            <i className="bi bi-archive" />
+                          </button>
+                        )}
+                      </td>
                     </tr>
                   ))}
                 </tbody>

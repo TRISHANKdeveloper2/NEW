@@ -28,7 +28,16 @@ interface DeviceDto {
 
 interface SiteDto { id: string; name: string; code: string; }
 interface BrokerDto { id: number; name: string; host: string; port: number; useTls: boolean; connectionState: string; }
-interface DeviceTypeDto { id: string; code: string; name: string; supportsCommands: boolean; defaultCommands: string[]; defaultUnits: Record<string, string>; }
+interface DeviceTypeDto {
+  id: string;
+  code: string;
+  name: string;
+  category: string;
+  supportsCommands: boolean;
+  defaultCommands: string[];
+  defaultUnits: Record<string, string>;
+  defaultMappings?: Record<string, string>;
+}
 
 interface PreviewResult {
   isValidJson: boolean;
@@ -48,10 +57,13 @@ export const DevicesPage: React.FC = () => {
   const [step, setStep] = useState(1);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [showQuickType, setShowQuickType] = useState(false);
+  const [quickType, setQuickType] = useState({ code: '', name: '', category: 'Sensor', supportsCommands: false, commandsText: 'START, STOP' });
 
   const [form, setForm] = useState({
     siteId: '',
-    deviceTypeName: 'Water Pump',
+    deviceTypeId: '',
+    deviceTypeName: '',
     deviceCode: '',
     name: '',
     location: '',
@@ -67,6 +79,8 @@ export const DevicesPage: React.FC = () => {
     qos: 1,
     allowCommands: false,
     equipmentReady: false,
+    permittedCommands: [] as string[],
+    units: {} as Record<string, string>,
     expectedIntervalSeconds: 30,
     heartbeatTimeoutSeconds: 120,
     sampleJson: '{\n  "deviceId": "PUMP001",\n  "pumpStatus": "ON",\n  "voltage": 230,\n  "current": 4.2,\n  "temperature": 42,\n  "faultCode": null\n}',
@@ -120,6 +134,51 @@ export const DevicesPage: React.FC = () => {
     }
   };
 
+  const applyDeviceType = (typeId: string, list: DeviceTypeDto[] = types) => {
+    const t = list.find((x) => x.id === typeId);
+    if (!t) {
+      setForm((f) => ({ ...f, deviceTypeId: '', deviceTypeName: 'Custom' }));
+      return;
+    }
+    setForm((f) => ({
+      ...f,
+      deviceTypeId: t.id,
+      deviceTypeName: t.name,
+      allowCommands: t.supportsCommands,
+      permittedCommands: t.supportsCommands ? [...(t.defaultCommands ?? [])] : [],
+      units: { ...(t.defaultUnits ?? {}) },
+      mappingsText: t.defaultMappings && Object.keys(t.defaultMappings).length > 0
+        ? JSON.stringify(t.defaultMappings, null, 2)
+        : f.mappingsText,
+    }));
+  };
+
+  const createQuickType = async () => {
+    setError(null);
+    if (!quickType.code.trim() || !quickType.name.trim()) {
+      setError('Enter both code and name for the new device type.');
+      return;
+    }
+    try {
+      const defaultCommands = quickType.supportsCommands
+        ? quickType.commandsText.split(',').map((s) => s.trim().toUpperCase()).filter(Boolean)
+        : [];
+      const created = await api.post<DeviceTypeDto>('/api/v1/device-types', {
+        code: quickType.code.trim(),
+        name: quickType.name.trim(),
+        category: quickType.category,
+        supportsCommands: quickType.supportsCommands,
+        defaultCommands,
+      });
+      await qc.invalidateQueries({ queryKey: ['device-types'] });
+      applyDeviceType(created.id, [...types, created]);
+      setShowQuickType(false);
+      setQuickType({ code: '', name: '', category: 'Sensor', supportsCommands: false, commandsText: 'START, STOP' });
+    } catch (err) {
+      setError((err as ApiError).detail);
+    }
+  };
+
   const submitDevice = async () => {
     setError(null);
     let mappings: Record<string, string> = {};
@@ -135,7 +194,8 @@ export const DevicesPage: React.FC = () => {
         deviceCode: form.deviceCode.trim(),
         name: form.name.trim(),
         siteId: form.siteId || null,
-        deviceTypeName: form.deviceTypeName,
+        deviceTypeId: form.deviceTypeId || null,
+        deviceTypeName: form.deviceTypeName || 'Custom',
         brokerId: form.brokerId,
         location: form.location || null,
         description: form.description || null,
@@ -149,9 +209,11 @@ export const DevicesPage: React.FC = () => {
         qos: form.qos,
         allowCommands: form.allowCommands,
         equipmentReady: form.equipmentReady,
+        permittedCommands: form.allowCommands ? form.permittedCommands : [],
         expectedIntervalSeconds: form.expectedIntervalSeconds,
         heartbeatTimeoutSeconds: form.heartbeatTimeoutSeconds,
         mappings,
+        units: form.units,
         isSimulated: false,
       });
       setShowWizard(false);
@@ -211,13 +273,62 @@ export const DevicesPage: React.FC = () => {
                   </select>
                 </div>
                 <div className="col-md-4">
-                  <label className="form-label small fw-semibold">Device Type</label>
-                  <select className="form-select" value={form.deviceTypeName} onChange={(e) => setForm({ ...form, deviceTypeName: e.target.value })}>
-                    {(types.length > 0 ? types.map((t) => t.name) : ['Water Pump', 'Motor', 'Temperature Sensor', 'Humidity Sensor', 'Water Level Sensor', 'Energy Meter', 'Relay', 'Custom']).map((n) => (
-                      <option key={n} value={n}>{n}</option>
+                  <div className="d-flex justify-content-between align-items-center mb-1">
+                    <label className="form-label small fw-semibold mb-0">Device Type *</label>
+                    <div className="d-flex gap-2">
+                      {(hasPerm('sites.Create') || hasPerm('devices.Create')) && (
+                        <button type="button" className="btn btn-link btn-sm p-0 text-decoration-none" onClick={() => setShowQuickType((v) => !v)}>
+                          + New
+                        </button>
+                      )}
+                      <Link to="/admin/sites" className="small text-decoration-none">Manage</Link>
+                    </div>
+                  </div>
+                  <select className="form-select" value={form.deviceTypeId} onChange={(e) => applyDeviceType(e.target.value)}>
+                    <option value="">— Select device type —</option>
+                    {types.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.name} ({t.category}{t.supportsCommands ? ' · Cmds' : ''})
+                      </option>
                     ))}
                   </select>
                 </div>
+                {showQuickType && (
+                  <div className="col-12">
+                    <div className="p-3 bg-light rounded border">
+                      <div className="small fw-semibold mb-2">Quick-Create Dynamic Device Type</div>
+                      <div className="row g-2 align-items-end">
+                        <div className="col-md-3">
+                          <label className="form-label small mb-0">Code *</label>
+                          <input className="form-control form-control-sm mono" placeholder="SOLAR_INV" value={quickType.code} onChange={(e) => setQuickType({ ...quickType, code: e.target.value })} />
+                        </div>
+                        <div className="col-md-3">
+                          <label className="form-label small mb-0">Name *</label>
+                          <input className="form-control form-control-sm" placeholder="Solar Inverter" value={quickType.name} onChange={(e) => setQuickType({ ...quickType, name: e.target.value })} />
+                        </div>
+                        <div className="col-md-2">
+                          <label className="form-label small mb-0">Category</label>
+                          <select className="form-select form-select-sm" value={quickType.category} onChange={(e) => setQuickType({ ...quickType, category: e.target.value })}>
+                            <option value="Sensor">Sensor</option>
+                            <option value="Actuator">Actuator</option>
+                            <option value="Meter">Meter</option>
+                            <option value="Custom">Custom</option>
+                          </select>
+                        </div>
+                        <div className="col-md-2">
+                          <div className="form-check">
+                            <input id="qt-cmd" type="checkbox" className="form-check-input" checked={quickType.supportsCommands} onChange={(e) => setQuickType({ ...quickType, supportsCommands: e.target.checked })} />
+                            <label htmlFor="qt-cmd" className="form-check-label small">Commands</label>
+                          </div>
+                        </div>
+                        <div className="col-md-2 d-flex gap-1">
+                          <button type="button" className="btn btn-sm btn-accent w-100" onClick={createQuickType}>Add</button>
+                          <button type="button" className="btn btn-sm btn-light" onClick={() => setShowQuickType(false)}>×</button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
                 <div className="col-md-4">
                   <label className="form-label small fw-semibold">Unique Device Code *</label>
                   <input className="form-control mono" value={form.deviceCode} onChange={(e) => setForm({ ...form, deviceCode: e.target.value })} placeholder="PUMP001" />
