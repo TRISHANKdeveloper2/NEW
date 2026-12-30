@@ -11,7 +11,8 @@ import { DeviceDetailPage } from './pages/DeviceDetailPage';
 import { UsersPage } from './pages/UsersPage';
 import { RolesPage } from './pages/RolesPage';
 import { MqttConsolePage, ReportsPage } from './pages/ConsoleAndReportsPages';
-import { SitesPage, AuditPage, SettingsPage, ProfilePage, SimulatorsPage } from './pages/AdminMiscPages';
+import { SitesPage, AuditPage, SettingsPage, ProfilePage } from './pages/AdminMiscPages';
+import { VirtualBenchPage } from './pages/VirtualBenchPage';
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: 1, staleTime: 5000 } },
@@ -52,7 +53,7 @@ export const App: React.FC = () => (
             <Route path="brokers" element={<BrokersPage />} />
             <Route path="console" element={<MqttConsolePage />} />
             <Route path="reports" element={<ReportsPage />} />
-            <Route path="simulators" element={<SimulatorsPage />} />
+            <Route path="simulators" element={<VirtualBenchPage />} />
             <Route path="admin/users" element={<UsersPage />} />
             <Route path="admin/roles" element={<RolesPage />} />
             <Route path="admin/sites" element={<SitesPage />} />

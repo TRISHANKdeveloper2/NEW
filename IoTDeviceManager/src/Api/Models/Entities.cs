@@ -512,20 +512,42 @@ public class IngestionLeaseDocument
     public DateTime ExpiresAtUtc { get; set; } = DateTime.UtcNow;
 }
 
+public class SimLogEntry
+{
+    public DateTime TimestampUtc { get; set; } = DateTime.UtcNow;
+    public string Direction { get; set; } = "OUT"; // OUT | IN | SYS | ERR
+    public string Topic { get; set; } = "";
+    public string Summary { get; set; } = "";
+}
+
 public class SimulationDeviceDocument
 {
     [BsonId]
     public string Id { get; set; } = Guid.NewGuid().ToString();
 
+    public long? LinkedDeviceId { get; set; }
     public string DeviceCode { get; set; } = "";
     public string Name { get; set; } = "";
     public long BrokerId { get; set; }
     public string TopicNamespace { get; set; } = "sim";
-    public string Scenario { get; set; } = "Normal"; // Normal | Fault | MalformedJson | Offline
+    public string TelemetryTopic { get; set; } = "";
+    public string? StatusTopic { get; set; }
+    public string? CommandTopic { get; set; }
+    public string? AckTopic { get; set; }
+    public string Scenario { get; set; } = "Normal"; // Normal | Fault | MalformedJson | Offline | Custom
+    public string AckMode { get; set; } = "SUCCESS"; // SUCCESS | FAILED | HOLD
     public string? CustomPayloadJson { get; set; }
-    public int PublishIntervalSeconds { get; set; } = 5;
+    public double JitterPercent { get; set; } = 2.0;
+    public int PublishIntervalSeconds { get; set; } = 4;
     public bool IsRunning { get; set; } = false;
     public string PumpStatus { get; set; } = "OFF";
+    public string? PendingCommandId { get; set; }
+    public string? PendingCommandName { get; set; }
+    public DateTime? PendingCommandAtUtc { get; set; }
     public DateTime? LastPublishedUtc { get; set; }
+    public DateTime? LastCommandReceivedUtc { get; set; }
+    public string? LastError { get; set; }
+    public List<SimLogEntry> RecentLogs { get; set; } = [];
     public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
+    public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;
 }

@@ -230,9 +230,9 @@ export const DeviceDetailPage: React.FC = () => {
             {device.isSimulated && (
               <>
                 <span className="badge text-bg-info">Simulated (Bench)</span>
-                <a href="/virtual-device.html" target="_blank" rel="noreferrer" className="btn btn-sm btn-outline-info py-0">
-                  Open Virtual ESP32 ↗
-                </a>
+                <Link to={`/simulators?deviceId=${deviceId}`} className="btn btn-sm btn-outline-info py-0">
+                  Open Virtual Bench
+                </Link>
               </>
             )}
             <span className="text-muted small">{device.deviceTypeName} · {device.siteName ?? 'Unassigned Site'}</span>

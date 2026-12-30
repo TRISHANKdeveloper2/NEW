@@ -79,6 +79,7 @@ export const DevicesPage: React.FC = () => {
     qos: 1,
     allowCommands: false,
     equipmentReady: false,
+    isSimulated: false,
     permittedCommands: [] as string[],
     units: {} as Record<string, string>,
     expectedIntervalSeconds: 30,
@@ -214,7 +215,7 @@ export const DevicesPage: React.FC = () => {
         heartbeatTimeoutSeconds: form.heartbeatTimeoutSeconds,
         mappings,
         units: form.units,
-        isSimulated: false,
+        isSimulated: form.isSimulated,
       });
       setShowWizard(false);
       setStep(1);
@@ -352,6 +353,20 @@ export const DevicesPage: React.FC = () => {
                 <div className="col-md-4">
                   <label className="form-label small">Firmware Version</label>
                   <input className="form-control mono" value={form.firmwareVersion} onChange={(e) => setForm({ ...form, firmwareVersion: e.target.value })} />
+                </div>
+                <div className="col-12">
+                  <div className="form-check form-switch p-2 ps-5 rounded border bg-light">
+                    <input
+                      id="dev-is-sim"
+                      type="checkbox"
+                      className="form-check-input"
+                      checked={form.isSimulated}
+                      onChange={(e) => setForm({ ...form, isSimulated: e.target.checked })}
+                    />
+                    <label htmlFor="dev-is-sim" className="form-check-label small">
+                      <strong>Bench / Simulated Device</strong> (leave OFF for real physical hardware; turn ON to test on the persistent React Virtual Bench)
+                    </label>
+                  </div>
                 </div>
               </div>
             )}

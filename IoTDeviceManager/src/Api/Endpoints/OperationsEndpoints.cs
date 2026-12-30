@@ -20,7 +20,32 @@ public static class OperationsEndpoints
     public sealed record ConsoleSubscribeRequest(long BrokerId, string TopicFilter);
     public sealed record ConsolePublishRequest(long BrokerId, string Topic, string Payload, int Qos = 0, bool Retain = false);
     public sealed record SaveAlertRuleRequest(string Name, string? SiteId, long? DeviceId, string RuleType, string? FieldName, double? Threshold, string Severity = "Warning", bool IsActive = true);
-    public sealed record SaveSimDeviceRequest(string DeviceCode, string Name, long BrokerId, string TopicNamespace = "sim", string Scenario = "Normal", string? CustomPayloadJson = null, int PublishIntervalSeconds = 5);
+    public sealed record SaveSimDeviceRequest(
+        long? LinkedDeviceId = null,
+        string? DeviceCode = null,
+        string? Name = null,
+        long BrokerId = 0,
+        string TopicNamespace = "sim",
+        string? TelemetryTopic = null,
+        string? StatusTopic = null,
+        string? CommandTopic = null,
+        string? AckTopic = null,
+        string Scenario = "Normal",
+        string AckMode = "SUCCESS",
+        string? CustomPayloadJson = null,
+        double JitterPercent = 2.0,
+        int PublishIntervalSeconds = 4);
+
+    public sealed record UpdateSimDeviceRequest(
+        string? Scenario = null,
+        string? AckMode = null,
+        string? CustomPayloadJson = null,
+        double? JitterPercent = null,
+        int? PublishIntervalSeconds = null,
+        string? PumpStatus = null);
+
+    public sealed record SimPublishRequest(string Kind = "telemetry");
+    public sealed record SimReleaseAckRequest(string Status = "SUCCESS");
 
     public static void MapOperationsEndpoints(this IEndpointRouteBuilder app)
     {
@@ -626,10 +651,38 @@ public static class OperationsEndpoints
         {
             var access = http.GetAccessContext();
             if (!access.HasPermission("simulators.View")) return HttpContextAccessExtensions.ForbiddenProblem("Missing permission: simulators.View");
+
+            var benchDevices = sim.IsEnabled
+                ? await mongo.SimulationDevices.Find(FilterDefinition<SimulationDeviceDocument>.Empty).SortBy(s => s.DeviceCode).ToListAsync(http.RequestAborted)
+                : [];
+
+            var eligibleDevices = sim.IsEnabled
+                ? await mongo.Devices.Find(d => !d.IsArchived && d.IsSimulated).SortBy(d => d.DeviceCode).ToListAsync(http.RequestAborted)
+                : [];
+
             return Results.Ok(new
             {
                 enabled = sim.IsEnabled,
-                devices = sim.IsEnabled ? await mongo.SimulationDevices.Find(FilterDefinition<SimulationDeviceDocument>.Empty).ToListAsync() : []
+                devices = benchDevices,
+                eligibleDevices = eligibleDevices.Select(d => new
+                {
+                    d.Id,
+                    d.DeviceCode,
+                    d.Name,
+                    d.DeviceTypeName,
+                    d.BrokerId,
+                    d.TelemetryTopic,
+                    d.StatusTopic,
+                    d.CommandTopic,
+                    d.AckTopic,
+                    d.AllowCommands,
+                    d.PermittedCommands,
+                    d.Mappings,
+                    d.Units,
+                    d.AvailabilityState,
+                    d.OperationalState,
+                    alreadyOnBench = benchDevices.Any(b => b.LinkedDeviceId == d.Id)
+                })
             });
         });
 
@@ -638,23 +691,109 @@ public static class OperationsEndpoints
             if (!sim.IsEnabled) return Results.Problem(title: "Simulator Disabled", detail: "Simulation lab is disabled (Simulators__Enabled=false).", statusCode: 403);
             var access = http.GetAccessContext();
             if (!access.HasPermission("simulators.Create")) return HttpContextAccessExtensions.ForbiddenProblem("Missing permission: simulators.Create");
-            var doc = new SimulationDeviceDocument
+
+            SimulationDeviceDocument doc;
+            if (req.LinkedDeviceId.HasValue)
             {
-                DeviceCode = req.DeviceCode.Trim(), Name = req.Name.Trim(), BrokerId = req.BrokerId,
-                TopicNamespace = req.TopicNamespace.StartsWith("sim") || req.TopicNamespace.StartsWith("test") ? req.TopicNamespace : "sim",
-                Scenario = req.Scenario, CustomPayloadJson = req.CustomPayloadJson,
-                PublishIntervalSeconds = Math.Clamp(req.PublishIntervalSeconds, 2, 120)
-            };
-            await mongo.SimulationDevices.InsertOneAsync(doc);
+                var linked = await mongo.Devices.Find(d => d.Id == req.LinkedDeviceId.Value && !d.IsArchived).FirstOrDefaultAsync(http.RequestAborted);
+                if (linked is null) return HttpContextAccessExtensions.NotFoundProblem("Linked device not found.");
+                if (!linked.IsSimulated && !TopicMatcher.IsTestTopic(linked.TelemetryTopic))
+                    return Results.Problem(title: "Real Device Blocked", detail: "Only devices marked 'Bench / Simulated' or using isolated sim/test topics can be added to the Virtual Bench.", statusCode: 403);
+
+                var existing = await mongo.SimulationDevices.Find(s => s.LinkedDeviceId == linked.Id).FirstOrDefaultAsync(http.RequestAborted);
+                if (existing is not null) return Results.Ok(existing);
+
+                doc = new SimulationDeviceDocument
+                {
+                    LinkedDeviceId = linked.Id,
+                    DeviceCode = linked.DeviceCode,
+                    Name = linked.Name,
+                    BrokerId = linked.BrokerId,
+                    TopicNamespace = "sim",
+                    TelemetryTopic = linked.TelemetryTopic,
+                    StatusTopic = linked.StatusTopic ?? "",
+                    CommandTopic = linked.AllowCommands ? (linked.CommandTopic ?? "") : "",
+                    AckTopic = linked.AllowCommands ? (linked.AckTopic ?? "") : "",
+                    Scenario = "Normal",
+                    AckMode = "SUCCESS",
+                    CustomPayloadJson = string.IsNullOrWhiteSpace(req.CustomPayloadJson) ? BuildSampleJsonFromDevice(linked) : req.CustomPayloadJson,
+                    JitterPercent = Math.Clamp(req.JitterPercent, 0, 25),
+                    PublishIntervalSeconds = Math.Clamp(req.PublishIntervalSeconds, 2, 120),
+                    PumpStatus = linked.OperationalState ?? "OFF"
+                };
+            }
+            else
+            {
+                if (string.IsNullOrWhiteSpace(req.DeviceCode) || req.BrokerId <= 0)
+                    return Results.Problem(title: "Validation Error", detail: "DeviceCode and BrokerId are required.", statusCode: 400);
+
+                var ns = string.IsNullOrWhiteSpace(req.TopicNamespace) ? "sim" : req.TopicNamespace.Trim('/');
+                if (!ns.StartsWith("sim", StringComparison.OrdinalIgnoreCase) &&
+                    !ns.StartsWith("test", StringComparison.OrdinalIgnoreCase) &&
+                    !ns.StartsWith("sandbox", StringComparison.OrdinalIgnoreCase))
+                {
+                    ns = "sim/" + ns;
+                }
+                var code = req.DeviceCode.Trim();
+                doc = new SimulationDeviceDocument
+                {
+                    DeviceCode = code,
+                    Name = string.IsNullOrWhiteSpace(req.Name) ? code : req.Name.Trim(),
+                    BrokerId = req.BrokerId,
+                    TopicNamespace = ns,
+                    TelemetryTopic = !string.IsNullOrWhiteSpace(req.TelemetryTopic) ? req.TelemetryTopic.Trim() : $"{ns}/{code}/telemetry",
+                    StatusTopic = req.StatusTopic is not null ? req.StatusTopic.Trim() : $"{ns}/{code}/status",
+                    CommandTopic = req.CommandTopic is not null ? req.CommandTopic.Trim() : $"{ns}/{code}/command",
+                    AckTopic = req.AckTopic is not null ? req.AckTopic.Trim() : $"{ns}/{code}/ack",
+                    Scenario = req.Scenario,
+                    AckMode = req.AckMode,
+                    CustomPayloadJson = req.CustomPayloadJson,
+                    JitterPercent = Math.Clamp(req.JitterPercent, 0, 25),
+                    PublishIntervalSeconds = Math.Clamp(req.PublishIntervalSeconds, 2, 120)
+                };
+            }
+
+            await mongo.SimulationDevices.InsertOneAsync(doc, cancellationToken: http.RequestAborted);
             return Results.Created($"/api/v1/simulators/{doc.Id}", doc);
         });
 
-        group.MapPost("/{id}/start", async (string id, HttpContext http, MongoContext mongo, SimulatorService sim) =>
+        group.MapPut("/{id}", async (string id, UpdateSimDeviceRequest req, HttpContext http, MongoContext mongo, SimulatorService sim) =>
+        {
+            if (!sim.IsEnabled) return Results.Problem(title: "Simulator Disabled", statusCode: 403);
+            if (!http.GetAccessContext().HasPermission("simulators.Edit"))
+                return HttpContextAccessExtensions.ForbiddenProblem("Missing permission: simulators.Edit");
+
+            if (!string.IsNullOrWhiteSpace(req.CustomPayloadJson))
+            {
+                try { using var _ = JsonDocument.Parse(req.CustomPayloadJson); }
+                catch (JsonException ex) { return Results.Problem(title: "Invalid JSON", detail: $"Custom payload must be valid JSON: {ex.Message}", statusCode: 400); }
+            }
+
+            var updates = new List<UpdateDefinition<SimulationDeviceDocument>>
+            {
+                Builders<SimulationDeviceDocument>.Update.Set(s => s.UpdatedAtUtc, DateTime.UtcNow)
+            };
+            if (!string.IsNullOrWhiteSpace(req.Scenario)) updates.Add(Builders<SimulationDeviceDocument>.Update.Set(s => s.Scenario, req.Scenario));
+            if (!string.IsNullOrWhiteSpace(req.AckMode)) updates.Add(Builders<SimulationDeviceDocument>.Update.Set(s => s.AckMode, req.AckMode.ToUpperInvariant()));
+            if (req.CustomPayloadJson is not null) updates.Add(Builders<SimulationDeviceDocument>.Update.Set(s => s.CustomPayloadJson, req.CustomPayloadJson));
+            if (req.JitterPercent.HasValue) updates.Add(Builders<SimulationDeviceDocument>.Update.Set(s => s.JitterPercent, Math.Clamp(req.JitterPercent.Value, 0, 25)));
+            if (req.PublishIntervalSeconds.HasValue) updates.Add(Builders<SimulationDeviceDocument>.Update.Set(s => s.PublishIntervalSeconds, Math.Clamp(req.PublishIntervalSeconds.Value, 2, 120)));
+            if (!string.IsNullOrWhiteSpace(req.PumpStatus)) updates.Add(Builders<SimulationDeviceDocument>.Update.Set(s => s.PumpStatus, req.PumpStatus.Trim().ToUpperInvariant()));
+
+            var updated = await mongo.SimulationDevices.FindOneAndUpdateAsync(
+                s => s.Id == id,
+                Builders<SimulationDeviceDocument>.Update.Combine(updates),
+                new FindOneAndUpdateOptions<SimulationDeviceDocument> { ReturnDocument = ReturnDocument.After },
+                http.RequestAborted);
+            return updated is null ? HttpContextAccessExtensions.NotFoundProblem("Virtual device not found.") : Results.Ok(updated);
+        });
+
+        group.MapPost("/{id}/start", async (string id, HttpContext http, SimulatorService sim) =>
         {
             if (!sim.IsEnabled) return Results.Problem(title: "Simulator Disabled", statusCode: 403);
             if (!http.GetAccessContext().HasPermission("simulators.Start")) return HttpContextAccessExtensions.ForbiddenProblem("Missing permission: simulators.Start");
-            await mongo.SimulationDevices.UpdateOneAsync(s => s.Id == id, Builders<SimulationDeviceDocument>.Update.Set(s => s.IsRunning, true));
-            return Results.Ok(new { message = "Virtual device started on isolated MQTT namespace." });
+            await sim.StartVirtualDeviceAsync(id, http.RequestAborted);
+            return Results.Ok(new { message = "Persistent virtual runner started. Refreshing or closing the browser will NOT stop it." });
         });
 
         group.MapPost("/{id}/stop", async (string id, HttpContext http, SimulatorService sim) =>
@@ -663,6 +802,91 @@ public static class OperationsEndpoints
             await sim.StopVirtualDeviceAsync(id);
             return Results.Ok(new { message = "Virtual device stopped." });
         });
+
+        group.MapPost("/{id}/publish-now", async (string id, SimPublishRequest req, HttpContext http, SimulatorService sim) =>
+        {
+            if (!sim.IsEnabled) return Results.Problem(title: "Simulator Disabled", statusCode: 403);
+            if (!http.GetAccessContext().HasPermission("simulators.Start")) return HttpContextAccessExtensions.ForbiddenProblem("Missing permission: simulators.Start");
+            var (ok, msg) = await sim.PublishOnceAsync(id, req.Kind ?? "telemetry", http.RequestAborted);
+            return ok ? Results.Ok(new { message = msg }) : Results.Problem(title: "Publish Failed", detail: msg, statusCode: 400);
+        });
+
+        group.MapPost("/{id}/release-ack", async (string id, SimReleaseAckRequest req, HttpContext http, SimulatorService sim) =>
+        {
+            if (!sim.IsEnabled) return Results.Problem(title: "Simulator Disabled", statusCode: 403);
+            if (!http.GetAccessContext().HasPermission("simulators.Start")) return HttpContextAccessExtensions.ForbiddenProblem("Missing permission: simulators.Start");
+            var (ok, msg) = await sim.ReleaseHeldAckAsync(id, req.Status ?? "SUCCESS", http.RequestAborted);
+            return ok ? Results.Ok(new { message = msg }) : Results.Problem(title: "ACK Failed", detail: msg, statusCode: 400);
+        });
+
+        group.MapPost("/{id}/clear-logs", async (string id, HttpContext http, MongoContext mongo) =>
+        {
+            if (!http.GetAccessContext().HasPermission("simulators.Edit")) return HttpContextAccessExtensions.ForbiddenProblem("Missing permission: simulators.Edit");
+            await mongo.SimulationDevices.UpdateOneAsync(s => s.Id == id, Builders<SimulationDeviceDocument>.Update.Set(s => s.RecentLogs, []), cancellationToken: http.RequestAborted);
+            return Results.Ok(new { message = "Logs cleared." });
+        });
+
+        group.MapDelete("/{id}", async (string id, HttpContext http, MongoContext mongo, SimulatorService sim) =>
+        {
+            if (!http.GetAccessContext().HasPermission("simulators.Edit")) return HttpContextAccessExtensions.ForbiddenProblem("Missing permission: simulators.Edit");
+            await sim.StopVirtualDeviceAsync(id);
+            await mongo.SimulationDevices.DeleteOneAsync(s => s.Id == id, http.RequestAborted);
+            return Results.Ok(new { message = "Virtual device removed from bench." });
+        });
+    }
+
+    private static string BuildSampleJsonFromDevice(DeviceDocument d)
+    {
+        var root = new System.Text.Json.Nodes.JsonObject();
+        void SetDotPath(System.Text.Json.Nodes.JsonObject target, string path, System.Text.Json.Nodes.JsonNode? value)
+        {
+            var parts = path.Split('.', StringSplitOptions.RemoveEmptyEntries);
+            var curr = target;
+            for (var i = 0; i < parts.Length - 1; i++)
+            {
+                var p = parts[i];
+                if (curr[p] is not System.Text.Json.Nodes.JsonObject next)
+                {
+                    next = new System.Text.Json.Nodes.JsonObject();
+                    curr[p] = next;
+                }
+                curr = next;
+            }
+            if (parts.Length > 0) curr[parts[^1]] = value;
+        }
+
+        if (d.Mappings is { Count: > 0 })
+        {
+            foreach (var (field, dotPath) in d.Mappings)
+            {
+                var lower = field.ToLowerInvariant();
+                System.Text.Json.Nodes.JsonNode? val = lower switch
+                {
+                    "deviceid" or "id" => d.DeviceCode,
+                    "pumpstatus" or "status" or "state" => d.AllowCommands ? "OFF" : "OK",
+                    "faultcode" => null,
+                    "timestamp" => DateTime.UtcNow.ToString("O"),
+                    _ when lower.Contains("volt") => 230.0,
+                    _ when lower.Contains("curr") || lower.Contains("amp") => d.AllowCommands ? 4.2 : 1.5,
+                    _ when lower.Contains("temp") => 28.5,
+                    _ when lower.Contains("hum") || lower.Contains("rh") => 58.0,
+                    _ when lower.Contains("level") => 75.0,
+                    _ when lower.Contains("press") => 2.5,
+                    _ when lower.Contains("flow") => 24.0,
+                    _ when lower.Contains("power") || lower.Contains("kw") => 3.2,
+                    _ => 42.0
+                };
+                SetDotPath(root, dotPath, val);
+            }
+        }
+        else
+        {
+            root["deviceId"] = d.DeviceCode;
+            if (d.AllowCommands) root["pumpStatus"] = "OFF";
+            root["value"] = 25.0;
+            root["timestamp"] = DateTime.UtcNow.ToString("O");
+        }
+        return root.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
     }
 
     private static async Task<HashSet<long>> BuildScopedDeviceIdSetAsync(
