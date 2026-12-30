@@ -25,6 +25,7 @@ public sealed class SimulatorService : BackgroundService
     private readonly SimulatorsOptions _simOpts;
     private readonly AppModeOptions _modeOpts;
     private readonly SecretProtector _protector;
+    private readonly RuntimeSettingsService _runtimeSettings;
     private readonly ILogger<SimulatorService> _logger;
     private readonly MqttFactory _factory = new();
     private readonly ConcurrentDictionary<string, RunnerHandle> _runners = new();
@@ -37,35 +38,54 @@ public sealed class SimulatorService : BackgroundService
         public required SimulationDeviceDocument Snapshot { get; set; }
     }
 
-    public bool IsEnabled => _simOpts.Enabled && !_modeOpts.ReadOnly;
+    public bool IsEnabled
+    {
+        get
+        {
+            var cur = _runtimeSettings.Current;
+            return cur.SimulatorsEnabled && !cur.ReadOnly;
+        }
+    }
 
     public SimulatorService(
         MongoContext mongo,
         IOptions<SimulatorsOptions> simOpts,
         IOptions<AppModeOptions> modeOpts,
         SecretProtector protector,
+        RuntimeSettingsService runtimeSettings,
         ILogger<SimulatorService> logger)
     {
         _mongo = mongo;
         _simOpts = simOpts.Value;
         _modeOpts = modeOpts.Value;
         _protector = protector;
+        _runtimeSettings = runtimeSettings;
         _logger = logger;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        if (!IsEnabled)
-        {
-            _logger.LogInformation("Simulation lab is DISABLED (Simulators__Enabled={En}). Zero virtual device tasks started.", _simOpts.Enabled);
-            return;
-        }
-
-        _logger.LogInformation("Persistent Virtual Bench Simulator ENABLED (strictly isolated to IsSimulated/sim/test devices).");
+        await _runtimeSettings.GetAsync(forceRefresh: true, stoppingToken);
+        _logger.LogInformation("Persistent Virtual Bench supervisor started (enabled={En}).", IsEnabled);
         while (!stoppingToken.IsCancellationRequested)
         {
             try
             {
+                await _runtimeSettings.GetAsync(ct: stoppingToken);
+                if (!IsEnabled)
+                {
+                    foreach (var id in _runners.Keys.ToList())
+                    {
+                        if (_runners.TryRemove(id, out var handle))
+                        {
+                            handle.Cts.Cancel();
+                            handle.Cts.Dispose();
+                        }
+                    }
+                    await Task.Delay(TimeSpan.FromSeconds(5), stoppingToken);
+                    continue;
+                }
+
                 var sims = await _mongo.SimulationDevices.Find(s => s.IsRunning).ToListAsync(stoppingToken);
                 var runningIds = sims.Select(s => s.Id).ToHashSet();
 

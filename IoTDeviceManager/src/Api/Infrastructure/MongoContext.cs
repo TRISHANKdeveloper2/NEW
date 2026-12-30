@@ -86,6 +86,8 @@ public sealed class MongoContext
         _database.GetCollection<IngestionLeaseDocument>(CollectionNames.IngestionLeases);
     public IMongoCollection<SimulationDeviceDocument> SimulationDevices =>
         _database.GetCollection<SimulationDeviceDocument>(CollectionNames.SimulationDevices);
+    public IMongoCollection<SystemSettingsDocument> SystemSettings =>
+        _database.GetCollection<SystemSettingsDocument>(CollectionNames.SystemSettings);
 
     /// <summary>
     /// Atomically reserves the next numeric BSON _id for an operational collection

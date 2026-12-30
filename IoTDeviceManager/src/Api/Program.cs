@@ -59,6 +59,7 @@ builder.Services.AddSingleton<AuditService>();
 builder.Services.AddSingleton<ConnectionRegistry>();
 builder.Services.AddSingleton<HubEventDispatcher>();
 builder.Services.AddSingleton<TelemetryProcessor>();
+builder.Services.AddSingleton<RuntimeSettingsService>();
 
 builder.Services.AddSingleton<MqttWorkerService>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<MqttWorkerService>());

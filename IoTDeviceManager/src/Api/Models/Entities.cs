@@ -551,3 +551,34 @@ public class SimulationDeviceDocument
     public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;
 }
+
+public class CustomSettingItem
+{
+    public string Key { get; set; } = "";
+    public string Value { get; set; } = "";
+    public string Category { get; set; } = "General";
+    public string? Description { get; set; }
+    public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;
+    public string? UpdatedByUsername { get; set; }
+}
+
+public class SystemSettingsDocument
+{
+    [BsonId]
+    public string Id { get; set; } = "runtime-v1";
+
+    public bool? ReadOnly { get; set; }
+    public bool? IngestionEnabled { get; set; }
+    public bool? SimulatorsEnabled { get; set; }
+    public bool? RealCommandsEnabled { get; set; }
+    public int? CommandTimeoutSeconds { get; set; }
+    public int? MaxFreshnessSeconds { get; set; }
+    public int? MaxPayloadBytes { get; set; }
+    public int? MaxMessagesPerExport { get; set; }
+    public int? TelemetryDaysPreview { get; set; }
+    public int? MessagesDaysPreview { get; set; }
+    public int? LogsDaysPreview { get; set; }
+    public List<CustomSettingItem> CustomSettings { get; set; } = [];
+    public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;
+    public string? UpdatedByUsername { get; set; }
+}

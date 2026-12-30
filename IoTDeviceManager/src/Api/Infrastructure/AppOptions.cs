@@ -112,6 +112,7 @@ public static class CollectionNames
     public const string IngestionLeases = "IngestionLeases";
     public const string DataProtectionKeys = "DataProtectionKeys";
     public const string SimulationDevices = "SimulationDevices";
+    public const string SystemSettings = "SystemSettings";
 
     public static readonly string[] Operational =
     [

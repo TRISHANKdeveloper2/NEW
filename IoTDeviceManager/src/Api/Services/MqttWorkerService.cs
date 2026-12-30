@@ -43,6 +43,7 @@ public sealed class MqttWorkerService : BackgroundService
     private readonly MqttOptions _mqttOpts;
     private readonly AppModeOptions _modeOpts;
     private readonly SafetyOptions _safetyOpts;
+    private readonly RuntimeSettingsService _runtimeSettings;
     private readonly ILogger<MqttWorkerService> _logger;
     private readonly string _instanceId = $"{Environment.MachineName}-{Guid.NewGuid():N}"[..24];
     private readonly MqttFactory _factory = new();
@@ -51,7 +52,14 @@ public sealed class MqttWorkerService : BackgroundService
     private readonly Channel<IncomingMqttMessage> _queue;
     private readonly ConcurrentDictionary<string, long> _consoleFilters = new(); // "brokerId|filter" -> brokerId
 
-    public bool IsIngestionActive => _mqttOpts.IngestionEnabled && !_modeOpts.ReadOnly;
+    public bool IsIngestionActive
+    {
+        get
+        {
+            var cur = _runtimeSettings.Current;
+            return cur.IngestionEnabled && !cur.ReadOnly;
+        }
+    }
     public int QueueDepth => _queue.Reader.CanCount ? _queue.Reader.Count : 0;
     public int QueueCapacity => _mqttOpts.MaxQueueCapacity;
     public string InstanceId => _instanceId;
@@ -76,6 +84,7 @@ public sealed class MqttWorkerService : BackgroundService
         IOptions<MqttOptions> mqttOpts,
         IOptions<AppModeOptions> modeOpts,
         IOptions<SafetyOptions> safetyOpts,
+        RuntimeSettingsService runtimeSettings,
         ILogger<MqttWorkerService> logger)
     {
         _mongo = mongo;
@@ -87,6 +96,7 @@ public sealed class MqttWorkerService : BackgroundService
         _mqttOpts = mqttOpts.Value;
         _modeOpts = modeOpts.Value;
         _safetyOpts = safetyOpts.Value;
+        _runtimeSettings = runtimeSettings;
         _logger = logger;
 
         _queue = Channel.CreateBounded<IncomingMqttMessage>(new BoundedChannelOptions(Math.Max(100, _mqttOpts.MaxQueueCapacity))
@@ -99,17 +109,10 @@ public sealed class MqttWorkerService : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        if (!IsIngestionActive)
-        {
-            _logger.LogInformation(
-                "MQTT ingestion worker is disabled (Mqtt__IngestionEnabled={Ing}, App__ReadOnly={Ro}).",
-                _mqttOpts.IngestionEnabled, _modeOpts.ReadOnly);
-            return;
-        }
+        await _runtimeSettings.GetAsync(forceRefresh: true, stoppingToken);
+        _logger.LogInformation("MQTT ingestion worker started (active={Active}, instance={InstanceId}).", IsIngestionActive, _instanceId);
 
-        _logger.LogInformation("Starting MQTT ingestion worker (instance={InstanceId}).", _instanceId);
-
-        // Start bounded queue consumer pool
+        // Start bounded queue consumer pool (supervision loop checks effective settings dynamically)
         var workers = Enumerable.Range(0, 2).Select(_ => Task.Run(() => ConsumeQueueAsync(stoppingToken), stoppingToken));
         var monitor = Task.Run(() => RunSupervisionLoopAsync(stoppingToken), stoppingToken);
 
@@ -137,6 +140,15 @@ public sealed class MqttWorkerService : BackgroundService
         {
             try
             {
+                await _runtimeSettings.GetAsync(ct: ct);
+                if (!IsIngestionActive)
+                {
+                    foreach (var runningId in _brokers.Keys.ToList())
+                        await DisconnectBrokerAsync(runningId, "MQTT ingestion paused in System Settings", ct);
+                    await Task.Delay(TimeSpan.FromSeconds(5), ct);
+                    continue;
+                }
+
                 var brokers = await _mongo.Brokers.Find(b => !b.IsArchived && b.IsActive).ToListAsync(ct);
                 var activeIds = brokers.Select(b => b.Id).ToHashSet();
 

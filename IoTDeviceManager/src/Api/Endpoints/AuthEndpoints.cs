@@ -207,20 +207,21 @@ public static class AuthEndpoints
             return Results.Ok(new { message = "Signed out." });
         });
 
-        group.MapGet("/me", (HttpContext http, IOptions<SimulatorsOptions> simOpts, IOptions<SafetyOptions> safetyOpts, IOptions<AppModeOptions> modeOpts, IOptions<MqttOptions> mqttOpts) =>
+        group.MapGet("/me", async (HttpContext http, RuntimeSettingsService runtimeSettings) =>
         {
             var access = http.GetAccessContext();
+            var eff = await runtimeSettings.GetAsync(ct: http.RequestAborted);
             var csrf = http.Request.Cookies.TryGetValue(AuthConstants.CsrfCookieName, out var c) ? c : null;
             return Results.Ok(new
             {
                 user = ToMeDto(access, csrf),
                 runtime = new
                 {
-                    readOnly = modeOpts.Value.ReadOnly,
-                    ingestionEnabled = mqttOpts.Value.IngestionEnabled && !modeOpts.Value.ReadOnly,
-                    simulatorsEnabled = simOpts.Value.Enabled && !modeOpts.Value.ReadOnly,
-                    realCommandsEnabled = safetyOpts.Value.RealCommandsEnabled && !modeOpts.Value.ReadOnly,
-                    commandTimeoutSeconds = safetyOpts.Value.CommandTimeoutSeconds
+                    readOnly = eff.ReadOnly,
+                    ingestionEnabled = eff.IngestionEnabled && !eff.ReadOnly,
+                    simulatorsEnabled = eff.SimulatorsEnabled && !eff.ReadOnly,
+                    realCommandsEnabled = eff.RealCommandsEnabled && !eff.ReadOnly,
+                    commandTimeoutSeconds = eff.CommandTimeoutSeconds
                 }
             });
         }).RequireAuthorization();

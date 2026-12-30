@@ -552,41 +552,273 @@ export const AuditPage: React.FC = () => {
   );
 };
 
+interface CustomSettingRow {
+  key: string;
+  value: string;
+  category: string;
+  description?: string | null;
+  updatedAtUtc?: string;
+  updatedByUsername?: string | null;
+}
+
+interface SettingsDto {
+  database: string;
+  canEdit: boolean;
+  readOnly: boolean;
+  ingestionEnabled: boolean;
+  simulatorsEnabled: boolean;
+  realCommandsEnabled: boolean;
+  commandTimeoutSeconds: number;
+  maxFreshnessSeconds: number;
+  allowPrivateDestinations: boolean;
+  allowLoopbackDestinations: boolean;
+  encryptionKeyConfigured: boolean;
+  encryptionKeyId: string;
+  maxPayloadBytes: number;
+  maxMessagesPerExport: number;
+  customSettings: CustomSettingRow[];
+  updatedAtUtc?: string | null;
+  updatedByUsername?: string | null;
+  retentionPreview: {
+    telemetryDays: number;
+    messagesDays: number;
+    logsDays: number;
+    telemetryCount: number;
+    messagesCount: number;
+    logsCount: number;
+  };
+  worker: { instanceId: string; queueDepth: number; queueCapacity: number };
+}
+
 export const SettingsPage: React.FC = () => {
+  const { refresh: refreshAuth } = useAuth();
+  const qc = useQueryClient();
+  const [banner, setBanner] = useState<{ type: 'success' | 'danger' | 'warning'; text: string } | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [confirmArmReal, setConfirmArmReal] = useState(false);
+
+  const [draft, setDraft] = useState({
+    readOnly: false,
+    ingestionEnabled: true,
+    simulatorsEnabled: false,
+    realCommandsEnabled: false,
+    commandTimeoutSeconds: 30,
+    maxFreshnessSeconds: 120,
+    maxPayloadBytes: 65536,
+    maxMessagesPerExport: 50000,
+    telemetryDaysPreview: 90,
+    messagesDaysPreview: 30,
+    logsDaysPreview: 30,
+  });
+
+  const [showCustomForm, setShowCustomForm] = useState(false);
+  const [editingCustomKey, setEditingCustomKey] = useState<string | null>(null);
+  const [customForm, setCustomForm] = useState({ key: '', value: '', category: 'General', description: '' });
+
   const { data } = useQuery({
     queryKey: ['settings'],
-    queryFn: () => api.get<{
-      database: string; readOnly: boolean; ingestionEnabled: boolean; simulatorsEnabled: boolean;
-      realCommandsEnabled: boolean; commandTimeoutSeconds: number; maxFreshnessSeconds: number;
-      allowPrivateDestinations: boolean; allowLoopbackDestinations: boolean;
-      encryptionKeyConfigured: boolean; encryptionKeyId: string;
-      maxPayloadBytes: number; maxMessagesPerExport: number;
-      retentionPreview: { telemetryDays: number; messagesDays: number; logsDays: number; telemetryCount: number; messagesCount: number; logsCount: number };
-      worker: { instanceId: string; queueDepth: number; queueCapacity: number };
-    }>('/api/v1/settings'),
+    queryFn: () => api.get<SettingsDto>('/api/v1/settings'),
   });
 
   if (!data) return <div className="alert alert-light border">Loading system settings...</div>;
 
+  const startEdit = () => {
+    setDraft({
+      readOnly: data.readOnly,
+      ingestionEnabled: data.ingestionEnabled,
+      simulatorsEnabled: data.simulatorsEnabled,
+      realCommandsEnabled: data.realCommandsEnabled,
+      commandTimeoutSeconds: data.commandTimeoutSeconds,
+      maxFreshnessSeconds: data.maxFreshnessSeconds,
+      maxPayloadBytes: data.maxPayloadBytes,
+      maxMessagesPerExport: data.maxMessagesPerExport,
+      telemetryDaysPreview: data.retentionPreview.telemetryDays,
+      messagesDaysPreview: data.retentionPreview.messagesDays,
+      logsDaysPreview: data.retentionPreview.logsDays,
+    });
+    setConfirmArmReal(false);
+    setBanner(null);
+    setEditing(true);
+  };
+
+  const armingRealCommands = !data.realCommandsEnabled && draft.realCommandsEnabled;
+
+  const saveRuntime = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (armingRealCommands && !confirmArmReal) {
+      setBanner({ type: 'warning', text: 'Please check the safety confirmation box before enabling Real Hardware Commands.' });
+      return;
+    }
+    setSaving(true);
+    setBanner(null);
+    try {
+      const res = await api.put<{ message: string }>('/api/v1/settings', {
+        ...draft,
+        confirmEnableRealCommands: confirmArmReal,
+      });
+      setEditing(false);
+      setBanner({ type: 'success', text: res.message });
+      await qc.invalidateQueries({ queryKey: ['settings'] });
+      await refreshAuth();
+    } catch (ex) {
+      setBanner({ type: 'danger', text: (ex as ApiError).detail });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const openNewCustom = () => {
+    setEditingCustomKey(null);
+    setCustomForm({ key: '', value: '', category: 'General', description: '' });
+    setBanner(null);
+    setShowCustomForm(true);
+  };
+
+  const openEditCustom = (c: CustomSettingRow) => {
+    setEditingCustomKey(c.key);
+    setCustomForm({ key: c.key, value: c.value, category: c.category || 'General', description: c.description ?? '' });
+    setBanner(null);
+    setShowCustomForm(true);
+  };
+
+  const saveCustom = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBanner(null);
+    try {
+      if (editingCustomKey) {
+        const res = await api.put<{ message: string }>(`/api/v1/settings/custom/${encodeURIComponent(editingCustomKey)}`, customForm);
+        setBanner({ type: 'success', text: res.message });
+      } else {
+        const res = await api.post<{ message: string }>('/api/v1/settings/custom', customForm);
+        setBanner({ type: 'success', text: res.message });
+      }
+      setShowCustomForm(false);
+      setEditingCustomKey(null);
+      await qc.invalidateQueries({ queryKey: ['settings'] });
+    } catch (ex) {
+      setBanner({ type: 'danger', text: (ex as ApiError).detail });
+    }
+  };
+
+  const deleteCustom = async (key: string) => {
+    if (!window.confirm(`Delete custom setting '${key}'?`)) return;
+    setBanner(null);
+    try {
+      const res = await api.del<{ message: string }>(`/api/v1/settings/custom/${encodeURIComponent(key)}`);
+      setBanner({ type: 'success', text: res.message });
+      await qc.invalidateQueries({ queryKey: ['settings'] });
+    } catch (ex) {
+      setBanner({ type: 'danger', text: (ex as ApiError).detail });
+    }
+  };
+
   return (
     <div>
-      <h1 className="h4 fw-bold mb-3">System Settings &amp; Safety Flags</h1>
-      <div className="row g-3">
-        <div className="col-md-6">
+      <div className="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+        <div>
+          <h1 className="h4 fw-bold mb-0">System Settings &amp; Safety Flags</h1>
+          <small className="text-muted">
+            {data.canEdit
+              ? 'Super Admin mode: changes save durably in MongoDB and apply immediately without restarting.'
+              : 'Read-only view. Only a Super Admin can modify runtime settings.'}
+          </small>
+        </div>
+        {data.canEdit && !editing && (
+          <button type="button" className="btn btn-sm btn-accent" onClick={startEdit}>
+            <i className="bi bi-pencil-square me-1" /> Edit Runtime Settings
+          </button>
+        )}
+      </div>
+
+      {banner && <div className={`alert alert-${banner.type} small py-2`}>{banner.text}</div>}
+
+      <div className="row g-3 mb-3">
+        <div className="col-lg-6">
           <div className="panel h-100">
-            <div className="panel-header"><span className="fw-semibold">Runtime &amp; Safety Configuration</span></div>
-            <div className="panel-body small">
-              <div className="d-flex justify-content-between py-1 border-bottom"><span>MongoDB Database</span><strong className="mono">{data.database}</strong></div>
-              <div className="d-flex justify-content-between py-1 border-bottom"><span>Read-Only Mode</span><StatusBadge state={data.readOnly ? 'Warning' : 'Online'} label={data.readOnly ? 'Enabled (Protected)' : 'Disabled'} /></div>
-              <div className="d-flex justify-content-between py-1 border-bottom"><span>MQTT Ingestion</span><StatusBadge state={data.ingestionEnabled ? 'Online' : 'Unknown'} label={data.ingestionEnabled ? 'Enabled' : 'Disabled'} /></div>
-              <div className="d-flex justify-content-between py-1 border-bottom"><span>Real Hardware Commands</span><StatusBadge state={data.realCommandsEnabled ? 'Fault' : 'Online'} label={data.realCommandsEnabled ? 'Armed' : 'Disabled (Safe)'} /></div>
-              <div className="d-flex justify-content-between py-1 border-bottom"><span>Optional Simulators</span><StatusBadge state={data.simulatorsEnabled ? 'Warning' : 'Unknown'} label={data.simulatorsEnabled ? 'Enabled' : 'Hidden / Off'} /></div>
-              <div className="d-flex justify-content-between py-1 border-bottom"><span>Credential Encryption Key</span><StatusBadge state={data.encryptionKeyConfigured ? 'Online' : 'Error'} label={data.encryptionKeyConfigured ? `Configured (${data.encryptionKeyId})` : 'Missing'} /></div>
-              <div className="d-flex justify-content-between py-1"><span>Command Timeout</span><strong className="mono">{data.commandTimeoutSeconds}s</strong></div>
+            <div className="panel-header">
+              <span className="fw-semibold">Runtime &amp; Safety Configuration</span>
+              <span className={`badge ${data.canEdit ? 'text-bg-success-subtle text-success border' : 'text-bg-light border'}`}>
+                {data.canEdit ? 'Super Admin Editable' : 'Read-Only'}
+              </span>
             </div>
+            {editing ? (
+              <form onSubmit={saveRuntime} className="panel-body small">
+                <div className="d-flex justify-content-between align-items-center py-2 border-bottom">
+                  <span>MongoDB Database</span>
+                  <strong className="mono">{data.database}</strong>
+                </div>
+                <div className="form-check form-switch py-2 border-bottom d-flex justify-content-between align-items-center ps-0">
+                  <label htmlFor="st-ro" className="mb-0">Read-Only Mode</label>
+                  <input id="st-ro" type="checkbox" className="form-check-input ms-0" checked={draft.readOnly} onChange={(e) => setDraft({ ...draft, readOnly: e.target.checked })} />
+                </div>
+                <div className="form-check form-switch py-2 border-bottom d-flex justify-content-between align-items-center ps-0">
+                  <label htmlFor="st-ing" className="mb-0">MQTT Ingestion</label>
+                  <input id="st-ing" type="checkbox" className="form-check-input ms-0" checked={draft.ingestionEnabled} onChange={(e) => setDraft({ ...draft, ingestionEnabled: e.target.checked })} />
+                </div>
+                <div className="form-check form-switch py-2 border-bottom d-flex justify-content-between align-items-center ps-0">
+                  <label htmlFor="st-sim" className="mb-0">Optional Simulators (Virtual Bench)</label>
+                  <input id="st-sim" type="checkbox" className="form-check-input ms-0" checked={draft.simulatorsEnabled} onChange={(e) => setDraft({ ...draft, simulatorsEnabled: e.target.checked })} />
+                </div>
+                <div className="form-check form-switch py-2 border-bottom d-flex justify-content-between align-items-center ps-0">
+                  <label htmlFor="st-real" className="mb-0 fw-semibold text-danger">Real Hardware Commands</label>
+                  <input id="st-real" type="checkbox" className="form-check-input ms-0" checked={draft.realCommandsEnabled} onChange={(e) => setDraft({ ...draft, realCommandsEnabled: e.target.checked })} />
+                </div>
+                {armingRealCommands && (
+                  <div className="alert alert-danger py-2 mt-2 mb-2">
+                    <div className="form-check mb-0">
+                      <input id="st-real-confirm" type="checkbox" className="form-check-input" checked={confirmArmReal} onChange={(e) => setConfirmArmReal(e.target.checked)} />
+                      <label htmlFor="st-real-confirm" className="form-check-label">
+                        I confirm private TLS broker ACLs, physical interlocks, and emergency stops are verified before arming real hardware commands.
+                      </label>
+                    </div>
+                  </div>
+                )}
+                <div className="row g-2 mt-2">
+                  <div className="col-6">
+                    <label className="form-label mb-0">Command Timeout (s)</label>
+                    <input type="number" min={5} max={300} className="form-control form-control-sm mono" value={draft.commandTimeoutSeconds} onChange={(e) => setDraft({ ...draft, commandTimeoutSeconds: Number(e.target.value) })} />
+                  </div>
+                  <div className="col-6">
+                    <label className="form-label mb-0">Max Freshness (s)</label>
+                    <input type="number" min={15} max={3600} className="form-control form-control-sm mono" value={draft.maxFreshnessSeconds} onChange={(e) => setDraft({ ...draft, maxFreshnessSeconds: Number(e.target.value) })} />
+                  </div>
+                  <div className="col-6">
+                    <label className="form-label mb-0">Max Payload Bytes</label>
+                    <input type="number" min={1024} max={1048576} className="form-control form-control-sm mono" value={draft.maxPayloadBytes} onChange={(e) => setDraft({ ...draft, maxPayloadBytes: Number(e.target.value) })} />
+                  </div>
+                  <div className="col-6">
+                    <label className="form-label mb-0">Max Export Rows</label>
+                    <input type="number" min={100} max={100000} className="form-control form-control-sm mono" value={draft.maxMessagesPerExport} onChange={(e) => setDraft({ ...draft, maxMessagesPerExport: Number(e.target.value) })} />
+                  </div>
+                </div>
+                <div className="d-flex justify-content-end gap-2 mt-3">
+                  <button type="button" className="btn btn-sm btn-light" onClick={() => setEditing(false)}>Cancel</button>
+                  <button type="submit" className="btn btn-sm btn-accent" disabled={saving}>
+                    {saving ? 'Saving...' : 'Save Settings'}
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <div className="panel-body small">
+                <div className="d-flex justify-content-between py-1 border-bottom"><span>MongoDB Database</span><strong className="mono">{data.database}</strong></div>
+                <div className="d-flex justify-content-between py-1 border-bottom"><span>Read-Only Mode</span><StatusBadge state={data.readOnly ? 'Warning' : 'Online'} label={data.readOnly ? 'Enabled (Protected)' : 'Disabled'} /></div>
+                <div className="d-flex justify-content-between py-1 border-bottom"><span>MQTT Ingestion</span><StatusBadge state={data.ingestionEnabled ? 'Online' : 'Unknown'} label={data.ingestionEnabled ? 'Enabled' : 'Disabled'} /></div>
+                <div className="d-flex justify-content-between py-1 border-bottom"><span>Real Hardware Commands</span><StatusBadge state={data.realCommandsEnabled ? 'Fault' : 'Online'} label={data.realCommandsEnabled ? 'Armed' : 'Disabled (Safe)'} /></div>
+                <div className="d-flex justify-content-between py-1 border-bottom"><span>Optional Simulators</span><StatusBadge state={data.simulatorsEnabled ? 'Warning' : 'Unknown'} label={data.simulatorsEnabled ? 'Enabled' : 'Hidden / Off'} /></div>
+                <div className="d-flex justify-content-between py-1 border-bottom"><span>Credential Encryption Key</span><StatusBadge state={data.encryptionKeyConfigured ? 'Online' : 'Error'} label={data.encryptionKeyConfigured ? `Configured (${data.encryptionKeyId})` : 'Missing'} /></div>
+                <div className="d-flex justify-content-between py-1 border-bottom"><span>Command Timeout</span><strong className="mono">{data.commandTimeoutSeconds}s</strong></div>
+                <div className="d-flex justify-content-between py-1"><span>Max Freshness</span><strong className="mono">{data.maxFreshnessSeconds}s</strong></div>
+                {data.updatedAtUtc && (
+                  <div className="text-muted mt-2" style={{ fontSize: '0.72rem' }}>
+                    Last updated by <strong>{data.updatedByUsername ?? 'Super Admin'}</strong> on {formatUtc(data.updatedAtUtc)}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
-        <div className="col-md-6">
+        <div className="col-lg-6">
           <div className="panel h-100">
             <div className="panel-header"><span className="fw-semibold">Retention Preview &amp; Worker Health</span></div>
             <div className="panel-body small">
@@ -594,10 +826,85 @@ export const SettingsPage: React.FC = () => {
               <div className="d-flex justify-content-between py-1 border-bottom"><span>MQTT Message Records ({data.retentionPreview.messagesDays}d target)</span><strong>{data.retentionPreview.messagesCount}</strong></div>
               <div className="d-flex justify-content-between py-1 border-bottom"><span>Application Logs ({data.retentionPreview.logsDays}d target)</span><strong>{data.retentionPreview.logsCount}</strong></div>
               <div className="d-flex justify-content-between py-1 border-bottom"><span>Worker Instance</span><strong className="mono">{data.worker.instanceId}</strong></div>
-              <div className="d-flex justify-content-between py-1"><span>Bounded Queue Depth</span><strong>{data.worker.queueDepth} / {data.worker.queueCapacity}</strong></div>
+              <div className="d-flex justify-content-between py-1 border-bottom"><span>Bounded Queue Depth</span><strong>{data.worker.queueDepth} / {data.worker.queueCapacity}</strong></div>
+              <div className="d-flex justify-content-between py-1"><span>Max Payload / Export</span><strong className="mono">{data.maxPayloadBytes} B / {data.maxMessagesPerExport} rows</strong></div>
               <div className="alert alert-info py-2 mt-3 mb-0">Automatic history deletion is disabled. Configure explicit archives before trimming records.</div>
             </div>
           </div>
+        </div>
+      </div>
+
+      {/* Super Admin Custom Settings */}
+      <div className="panel">
+        <div className="panel-header">
+          <div>
+            <span className="fw-semibold">Custom Application Settings ({data.customSettings?.length ?? 0})</span>
+            <div className="small text-muted">Store non-secret key/value configuration (never passwords, tokens, or connection strings).</div>
+          </div>
+          {data.canEdit && (
+            <button type="button" className="btn btn-sm btn-accent" onClick={openNewCustom}>
+              <i className="bi bi-plus-lg me-1" /> Add Setting
+            </button>
+          )}
+        </div>
+
+        {showCustomForm && (
+          <form onSubmit={saveCustom} className="panel-body border-bottom bg-light">
+            <div className="row g-2 align-items-end">
+              <div className="col-md-3">
+                <label className="form-label small fw-semibold mb-1">Key *</label>
+                <input className="form-control form-control-sm mono" required disabled={!!editingCustomKey} placeholder="SITE_SUPPORT_PHONE" value={customForm.key} onChange={(e) => setCustomForm({ ...customForm, key: e.target.value })} />
+              </div>
+              <div className="col-md-3">
+                <label className="form-label small fw-semibold mb-1">Value *</label>
+                <input className="form-control form-control-sm mono" required placeholder="+91-9876543210" value={customForm.value} onChange={(e) => setCustomForm({ ...customForm, value: e.target.value })} />
+              </div>
+              <div className="col-md-2">
+                <label className="form-label small mb-1">Category</label>
+                <input className="form-control form-control-sm" placeholder="General" value={customForm.category} onChange={(e) => setCustomForm({ ...customForm, category: e.target.value })} />
+              </div>
+              <div className="col-md-2">
+                <label className="form-label small mb-1">Description</label>
+                <input className="form-control form-control-sm" placeholder="Optional note" value={customForm.description} onChange={(e) => setCustomForm({ ...customForm, description: e.target.value })} />
+              </div>
+              <div className="col-md-2 d-flex gap-1">
+                <button type="submit" className="btn btn-sm btn-accent w-100">{editingCustomKey ? 'Update' : 'Add'}</button>
+                <button type="button" className="btn btn-sm btn-light" onClick={() => setShowCustomForm(false)}>×</button>
+              </div>
+            </div>
+          </form>
+        )}
+
+        <div className="table-responsive">
+          <table className="table table-iot table-hover">
+            <thead>
+              <tr><th>Key</th><th>Value</th><th>Category</th><th>Description</th><th className="text-end">Actions</th></tr>
+            </thead>
+            <tbody>
+              {(data.customSettings ?? []).length === 0 ? (
+                <tr><td colSpan={5} className="text-center text-muted py-3">No custom settings added yet.</td></tr>
+              ) : (
+                data.customSettings.map((c) => (
+                  <tr key={c.key}>
+                    <td className="mono fw-semibold">{c.key}</td>
+                    <td className="mono small">{c.value}</td>
+                    <td><span className="badge text-bg-light border">{c.category}</span></td>
+                    <td className="small text-muted">{c.description ?? '—'}</td>
+                    <td className="text-end text-nowrap">
+                      {data.canEdit && (
+                        <>
+                          <button type="button" className="btn btn-sm btn-outline-primary me-1" aria-label={`Edit setting ${c.key}`} onClick={() => openEditCustom(c)}>Edit</button>
+                          <button type="button" className="btn btn-sm btn-outline-danger" aria-label={`Delete setting ${c.key}`} onClick={() => deleteCustom(c.key)}>
+                            <i className="bi bi-trash" />
+                          </button>
+                        </>
+                      )}
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
         </div>
       </div>
     </div>

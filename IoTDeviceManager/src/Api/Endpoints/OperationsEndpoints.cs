@@ -46,6 +46,20 @@ public static class OperationsEndpoints
 
     public sealed record SimPublishRequest(string Kind = "telemetry");
     public sealed record SimReleaseAckRequest(string Status = "SUCCESS");
+    public sealed record UpdateRuntimeSettingsRequest(
+        bool ReadOnly,
+        bool IngestionEnabled,
+        bool SimulatorsEnabled,
+        bool RealCommandsEnabled,
+        int CommandTimeoutSeconds,
+        int MaxFreshnessSeconds,
+        int MaxPayloadBytes,
+        int MaxMessagesPerExport,
+        int TelemetryDaysPreview,
+        int MessagesDaysPreview,
+        int LogsDaysPreview,
+        bool ConfirmEnableRealCommands = false);
+    public sealed record SaveCustomSettingRequest(string Key, string Value, string Category = "General", string? Description = null);
 
     public static void MapOperationsEndpoints(this IEndpointRouteBuilder app)
     {
@@ -348,8 +362,9 @@ public static class OperationsEndpoints
         group.MapPost("/", async (
             SendCommandRequest req, HttpContext http, MongoContext mongo,
             MqttWorkerService worker, HubEventDispatcher hub, AuditService audit,
-            IOptions<SafetyOptions> safetyOpts, IOptions<AppModeOptions> modeOpts) =>
+            RuntimeSettingsService runtimeSettings) =>
         {
+            var eff = await runtimeSettings.GetAsync(ct: http.RequestAborted);
             var access = http.GetAccessContext();
             var cmd = req.Command.Trim().ToUpperInvariant();
             var neededPerm = cmd switch
@@ -375,7 +390,7 @@ public static class OperationsEndpoints
             }
 
             // Enforce hardware safety gates for REAL devices
-            if (modeOpts.Value.ReadOnly)
+            if (eff.ReadOnly)
                 return Results.Problem(title: "Read-Only Mode", detail: "Commands are disabled in read-only mode.", statusCode: 403);
 
             if (!device.AllowCommands || string.IsNullOrWhiteSpace(device.CommandTopic))
@@ -392,14 +407,14 @@ public static class OperationsEndpoints
 
             if (!device.IsSimulated)
             {
-                if (!safetyOpts.Value.RealCommandsEnabled)
-                    return Results.Problem(title: "Real Actuation Disabled", detail: "Real hardware commands are disabled by default (Safety__RealCommandsEnabled=false).", statusCode: 403);
+                if (!eff.RealCommandsEnabled)
+                    return Results.Problem(title: "Real Actuation Disabled", detail: "Real hardware commands are disabled. Super Admin can enable this in System Settings after safety checks.", statusCode: 403);
                 if (!broker.UseTls || !broker.VerifiedPrivateTlsAcl)
                     return Results.Problem(title: "Safety Gate Blocked", detail: "Real commands require a private TLS broker with verified topic ACLs enabled in Broker Master.", statusCode: 403);
                 if (!device.EquipmentReady)
                     return Results.Problem(title: "Equipment Not Ready", detail: "Equipment readiness is not confirmed on this device.", statusCode: 403);
                 if (device.AvailabilityState != "Online" || device.LastHeartbeatUtc is null ||
-                    (DateTime.UtcNow - device.LastHeartbeatUtc.Value).TotalSeconds > safetyOpts.Value.MaxFreshnessSeconds)
+                    (DateTime.UtcNow - device.LastHeartbeatUtc.Value).TotalSeconds > eff.MaxFreshnessSeconds)
                 {
                     return Results.Problem(title: "Stale Device Status", detail: "Refusing real command because device status is not fresh/online.", statusCode: 409);
                 }
@@ -408,7 +423,7 @@ public static class OperationsEndpoints
             // Create Pending record BEFORE publishing!
             var commandId = Guid.NewGuid().ToString();
             var now = DateTime.UtcNow;
-            var timeoutSec = Math.Clamp(safetyOpts.Value.CommandTimeoutSeconds, 5, 300);
+            var timeoutSec = Math.Clamp(eff.CommandTimeoutSeconds, 5, 300);
             var payload = JsonSerializer.Serialize(new { deviceId = device.DeviceCode, commandId, command = cmd });
             var id = await mongo.NextIdAsync(CollectionNames.DeviceCommands, http.RequestAborted);
 
@@ -605,41 +620,192 @@ public static class OperationsEndpoints
             return Results.Ok(new { total, items });
         }).WithTags("Audit").RequireAuthorization();
 
+        static bool IsForbiddenSettingKey(string key) =>
+            key.Contains("password", StringComparison.OrdinalIgnoreCase) ||
+            key.Contains("secret", StringComparison.OrdinalIgnoreCase) ||
+            key.Contains("token", StringComparison.OrdinalIgnoreCase) ||
+            key.Contains("connectionstring", StringComparison.OrdinalIgnoreCase) ||
+            key.Contains("privatekey", StringComparison.OrdinalIgnoreCase) ||
+            key.Contains("apikey", StringComparison.OrdinalIgnoreCase);
+
         app.MapGet("/api/v1/settings", async (
             HttpContext http, MongoContext mongo, SecretProtector protector, MqttWorkerService worker,
-            IOptions<AppModeOptions> modeOpts, IOptions<MqttOptions> mqttOpts,
-            IOptions<SafetyOptions> safetyOpts, IOptions<SimulatorsOptions> simOpts,
-            IOptions<LimitsOptions> limitsOpts, IOptions<RetentionOptions> retOpts) =>
+            RuntimeSettingsService runtimeSettings, IOptions<MqttOptions> mqttOpts) =>
         {
             var access = http.GetAccessContext();
             if (!access.HasPermission("settings.View")) return HttpContextAccessExtensions.ForbiddenProblem("Missing permission: settings.View");
 
+            var eff = await runtimeSettings.GetAsync(ct: http.RequestAborted);
             return Results.Ok(new
             {
                 database = mongo.DatabaseName,
-                readOnly = modeOpts.Value.ReadOnly,
-                ingestionEnabled = mqttOpts.Value.IngestionEnabled,
-                simulatorsEnabled = simOpts.Value.Enabled,
-                realCommandsEnabled = safetyOpts.Value.RealCommandsEnabled,
-                commandTimeoutSeconds = safetyOpts.Value.CommandTimeoutSeconds,
-                maxFreshnessSeconds = safetyOpts.Value.MaxFreshnessSeconds,
+                canEdit = access.IsSuperAdmin && access.HasPermission("settings.Edit"),
+                readOnly = eff.ReadOnly,
+                ingestionEnabled = eff.IngestionEnabled,
+                simulatorsEnabled = eff.SimulatorsEnabled,
+                realCommandsEnabled = eff.RealCommandsEnabled,
+                commandTimeoutSeconds = eff.CommandTimeoutSeconds,
+                maxFreshnessSeconds = eff.MaxFreshnessSeconds,
                 allowPrivateDestinations = mqttOpts.Value.AllowPrivateDestinations,
                 allowLoopbackDestinations = mqttOpts.Value.AllowLoopbackDestinations,
                 encryptionKeyConfigured = protector.IsConfigured,
                 encryptionKeyId = protector.KeyId,
-                maxPayloadBytes = limitsOpts.Value.MaxPayloadBytes,
-                maxMessagesPerExport = limitsOpts.Value.MaxMessagesPerExport,
+                maxPayloadBytes = eff.MaxPayloadBytes,
+                maxMessagesPerExport = eff.MaxMessagesPerExport,
+                customSettings = eff.CustomSettings.OrderBy(c => c.Category).ThenBy(c => c.Key).ToList(),
+                updatedAtUtc = eff.UpdatedAtUtc,
+                updatedByUsername = eff.UpdatedByUsername,
                 retentionPreview = new
                 {
-                    telemetryDays = retOpts.Value.TelemetryDaysPreview,
-                    messagesDays = retOpts.Value.MessagesDaysPreview,
-                    logsDays = retOpts.Value.LogsDaysPreview,
+                    telemetryDays = eff.TelemetryDaysPreview,
+                    messagesDays = eff.MessagesDaysPreview,
+                    logsDays = eff.LogsDaysPreview,
                     telemetryCount = await mongo.Telemetry.EstimatedDocumentCountAsync(),
                     messagesCount = await mongo.Messages.EstimatedDocumentCountAsync(),
                     logsCount = await mongo.ApplicationLogs.EstimatedDocumentCountAsync()
                 },
                 worker = new { instanceId = worker.InstanceId, queueDepth = worker.QueueDepth, queueCapacity = worker.QueueCapacity }
             });
+        }).WithTags("Settings").RequireAuthorization();
+
+        app.MapPut("/api/v1/settings", async (
+            UpdateRuntimeSettingsRequest req, HttpContext http,
+            RuntimeSettingsService runtimeSettings, AuditService audit) =>
+        {
+            var access = http.GetAccessContext();
+            if (!access.IsSuperAdmin || !access.HasPermission("settings.Edit"))
+                return HttpContextAccessExtensions.ForbiddenProblem("Only a Super Admin can modify Runtime & Safety Configuration.");
+
+            var prev = await runtimeSettings.GetAsync(ct: http.RequestAborted);
+            if (!prev.RealCommandsEnabled && req.RealCommandsEnabled && !req.ConfirmEnableRealCommands)
+            {
+                return Results.Problem(
+                    title: "Safety Confirmation Required",
+                    detail: "Explicit confirmation is required before enabling Real Hardware Commands.",
+                    statusCode: 400);
+            }
+
+            var updated = await runtimeSettings.UpdateAsync(doc =>
+            {
+                doc.ReadOnly = req.ReadOnly;
+                doc.IngestionEnabled = req.IngestionEnabled;
+                doc.SimulatorsEnabled = req.SimulatorsEnabled;
+                doc.RealCommandsEnabled = req.RealCommandsEnabled;
+                doc.CommandTimeoutSeconds = Math.Clamp(req.CommandTimeoutSeconds, 5, 300);
+                doc.MaxFreshnessSeconds = Math.Clamp(req.MaxFreshnessSeconds, 15, 3600);
+                doc.MaxPayloadBytes = Math.Clamp(req.MaxPayloadBytes, 1024, 1_048_576);
+                doc.MaxMessagesPerExport = Math.Clamp(req.MaxMessagesPerExport, 100, 100_000);
+                doc.TelemetryDaysPreview = Math.Clamp(req.TelemetryDaysPreview, 1, 3650);
+                doc.MessagesDaysPreview = Math.Clamp(req.MessagesDaysPreview, 1, 3650);
+                doc.LogsDaysPreview = Math.Clamp(req.LogsDaysPreview, 1, 3650);
+                return Task.CompletedTask;
+            }, access.Username, http.RequestAborted);
+
+            await audit.LogAsync(access.UserId, access.Username, "SystemSettingsUpdated", "Settings", "Success", "SystemSettings", "runtime-v1",
+                summary: $"Updated runtime settings (ReadOnly={updated.ReadOnly}, Ingestion={updated.IngestionEnabled}, Simulators={updated.SimulatorsEnabled}, RealCommands={updated.RealCommandsEnabled})",
+                changes: new
+                {
+                    updated.ReadOnly,
+                    updated.IngestionEnabled,
+                    updated.SimulatorsEnabled,
+                    updated.RealCommandsEnabled,
+                    updated.CommandTimeoutSeconds,
+                    updated.MaxFreshnessSeconds,
+                    updated.MaxPayloadBytes,
+                    updated.MaxMessagesPerExport
+                });
+
+            return Results.Ok(new { message = "Runtime & Safety settings updated and applied immediately.", settings = updated });
+        }).WithTags("Settings").RequireAuthorization();
+
+        app.MapPost("/api/v1/settings/custom", async (
+            SaveCustomSettingRequest req, HttpContext http,
+            RuntimeSettingsService runtimeSettings, AuditService audit) =>
+        {
+            var access = http.GetAccessContext();
+            if (!access.IsSuperAdmin || !access.HasPermission("settings.Edit"))
+                return HttpContextAccessExtensions.ForbiddenProblem("Only a Super Admin can add custom settings.");
+
+            var key = (req.Key ?? "").Trim();
+            if (string.IsNullOrWhiteSpace(key) || key.Length > 80)
+                return Results.Problem(title: "Validation Error", detail: "Setting key is required (max 80 chars).", statusCode: 400);
+            if (IsForbiddenSettingKey(key))
+                return Results.Problem(title: "Secret Key Blocked", detail: "Do not store passwords, secrets, tokens, or connection strings in plain custom settings. Use server secrets.", statusCode: 400);
+
+            var exists = false;
+            await runtimeSettings.UpdateAsync(doc =>
+            {
+                if (doc.CustomSettings.Any(c => c.Key.Equals(key, StringComparison.OrdinalIgnoreCase)))
+                {
+                    exists = true;
+                    return Task.CompletedTask;
+                }
+                doc.CustomSettings.Add(new CustomSettingItem
+                {
+                    Key = key,
+                    Value = req.Value ?? "",
+                    Category = string.IsNullOrWhiteSpace(req.Category) ? "General" : req.Category.Trim(),
+                    Description = req.Description?.Trim(),
+                    UpdatedAtUtc = DateTime.UtcNow,
+                    UpdatedByUsername = access.Username
+                });
+                return Task.CompletedTask;
+            }, access.Username, http.RequestAborted);
+
+            if (exists)
+                return Results.Problem(title: "Duplicate Key", detail: $"Setting '{key}' already exists. Edit it instead.", statusCode: 409);
+
+            await audit.LogAsync(access.UserId, access.Username, "CustomSettingAdded", "Settings", "Success", "CustomSetting", key, summary: $"Added setting '{key}'");
+            return Results.Created($"/api/v1/settings/custom/{Uri.EscapeDataString(key)}", new { message = $"Setting '{key}' added." });
+        }).WithTags("Settings").RequireAuthorization();
+
+        app.MapPut("/api/v1/settings/custom/{key}", async (
+            string key, SaveCustomSettingRequest req, HttpContext http,
+            RuntimeSettingsService runtimeSettings, AuditService audit) =>
+        {
+            var access = http.GetAccessContext();
+            if (!access.IsSuperAdmin || !access.HasPermission("settings.Edit"))
+                return HttpContextAccessExtensions.ForbiddenProblem("Only a Super Admin can edit custom settings.");
+
+            var decodedKey = Uri.UnescapeDataString(key).Trim();
+            var found = false;
+            await runtimeSettings.UpdateAsync(doc =>
+            {
+                var item = doc.CustomSettings.FirstOrDefault(c => c.Key.Equals(decodedKey, StringComparison.OrdinalIgnoreCase));
+                if (item is null) return Task.CompletedTask;
+                found = true;
+                item.Value = req.Value ?? "";
+                item.Category = string.IsNullOrWhiteSpace(req.Category) ? item.Category : req.Category.Trim();
+                item.Description = req.Description?.Trim();
+                item.UpdatedAtUtc = DateTime.UtcNow;
+                item.UpdatedByUsername = access.Username;
+                return Task.CompletedTask;
+            }, access.Username, http.RequestAborted);
+
+            if (!found) return HttpContextAccessExtensions.NotFoundProblem($"Setting '{decodedKey}' not found.");
+            await audit.LogAsync(access.UserId, access.Username, "CustomSettingUpdated", "Settings", "Success", "CustomSetting", decodedKey, summary: $"Updated setting '{decodedKey}'");
+            return Results.Ok(new { message = $"Setting '{decodedKey}' updated." });
+        }).WithTags("Settings").RequireAuthorization();
+
+        app.MapDelete("/api/v1/settings/custom/{key}", async (
+            string key, HttpContext http,
+            RuntimeSettingsService runtimeSettings, AuditService audit) =>
+        {
+            var access = http.GetAccessContext();
+            if (!access.IsSuperAdmin || !access.HasPermission("settings.Edit"))
+                return HttpContextAccessExtensions.ForbiddenProblem("Only a Super Admin can delete custom settings.");
+
+            var decodedKey = Uri.UnescapeDataString(key).Trim();
+            var removed = 0;
+            await runtimeSettings.UpdateAsync(doc =>
+            {
+                removed = doc.CustomSettings.RemoveAll(c => c.Key.Equals(decodedKey, StringComparison.OrdinalIgnoreCase));
+                return Task.CompletedTask;
+            }, access.Username, http.RequestAborted);
+
+            if (removed == 0) return HttpContextAccessExtensions.NotFoundProblem($"Setting '{decodedKey}' not found.");
+            await audit.LogAsync(access.UserId, access.Username, "CustomSettingDeleted", "Settings", "Success", "CustomSetting", decodedKey, summary: $"Deleted setting '{decodedKey}'");
+            return Results.Ok(new { message = $"Setting '{decodedKey}' deleted." });
         }).WithTags("Settings").RequireAuthorization();
     }
 
