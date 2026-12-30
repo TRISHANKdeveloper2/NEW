@@ -13,6 +13,7 @@ import { RolesPage } from './pages/RolesPage';
 import { MqttConsolePage, ReportsPage } from './pages/ConsoleAndReportsPages';
 import { SitesPage, AuditPage, SettingsPage, ProfilePage } from './pages/AdminMiscPages';
 import { VirtualBenchPage } from './pages/VirtualBenchPage';
+import { HelpGuidePage } from './pages/HelpGuidePage';
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: 1, staleTime: 5000 } },
@@ -59,6 +60,7 @@ export const App: React.FC = () => (
             <Route path="admin/sites" element={<SitesPage />} />
             <Route path="admin/audit" element={<AuditPage />} />
             <Route path="admin/settings" element={<SettingsPage />} />
+            <Route path="help" element={<HelpGuidePage />} />
             <Route path="profile" element={<ProfilePage />} />
           </Route>
           <Route path="*" element={<Navigate to="/" replace />} />

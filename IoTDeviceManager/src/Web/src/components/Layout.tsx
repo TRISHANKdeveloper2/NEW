@@ -90,6 +90,11 @@ export const AppLayout: React.FC = () => {
           </NavLink>
         )}
 
+        <div className="sidebar-section-label">Support</div>
+        <NavLink to="/help" className="sidebar-link" onClick={closeNav}>
+          <i className="bi bi-question-circle" /> Help &amp; Guide
+        </NavLink>
+
         <div className="mt-auto p-3 border-top border-secondary border-opacity-25">
           <NavLink to="/profile" className="sidebar-link px-2 py-2 rounded" onClick={closeNav}>
             <i className="bi bi-person-circle" />
