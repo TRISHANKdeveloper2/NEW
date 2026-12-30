@@ -166,6 +166,55 @@ public class UnitSecurityAndMappingTests
         Assert.False(ok);
         Assert.NotNull(err);
     }
+
+    [Fact]
+    public void DataScope_Controls_Own_Assigned_All_And_Blocks_Escalation()
+    {
+        var superCreated = new DeviceDocument { Id = 1, DeviceCode = "SUP01", SiteId = "site-super", BrokerId = 10, CreatedByUserId = "super-1" };
+        var ownCreated = new DeviceDocument { Id = 2, DeviceCode = "OWN01", SiteId = "site-a", BrokerId = 10, CreatedByUserId = "admin-own" };
+        var siteAssigned = new DeviceDocument { Id = 3, DeviceCode = "SITEA01", SiteId = "site-a", BrokerId = 10, CreatedByUserId = "other" };
+
+        var ownCtx = new UserAccessContext
+        {
+            UserId = "admin-own", Username = "ownadmin", DisplayName = "Own Admin", Email = "own@test.local",
+            MustChangePassword = false, MfaEnabled = false, SessionId = "s1",
+            Roles = [new RoleDocument { Id = "r1", Code = "ADMIN", NormalizedCode = "ADMIN", DataScope = DataScopes.Own, Permissions = ["devices.View", "users.Assign"] }],
+            Permissions = ["devices.View", "users.Assign"],
+            SiteIds = ["site-a"], BrokerIds = [], DeviceIds = [],
+            DataScope = DataScopes.Own,
+            AllResourcesScope = false
+        };
+        Assert.True(ownCtx.CanAccessDevice(ownCreated));
+        Assert.False(ownCtx.CanAccessDevice(siteAssigned));
+        Assert.False(ownCtx.CanAccessDevice(superCreated));
+
+        var allAdminCtx = new UserAccessContext
+        {
+            UserId = "admin-all", Username = "alladmin", DisplayName = "All Admin", Email = "all@test.local",
+            MustChangePassword = false, MfaEnabled = false, SessionId = "s2",
+            Roles = [new RoleDocument { Id = "r2", Code = "ADMIN", NormalizedCode = "ADMIN", DataScope = DataScopes.All, Permissions = ["devices.View", "sites.View", "users.Assign"] }],
+            Permissions = ["devices.View", "sites.View", "users.Assign"],
+            SiteIds = [], BrokerIds = [], DeviceIds = [],
+            DataScope = DataScopes.All,
+            AllResourcesScope = true
+        };
+        Assert.False(allAdminCtx.IsSuperAdmin);
+        Assert.True(allAdminCtx.HasAllDataScope);
+        Assert.True(allAdminCtx.CanAccessDevice(superCreated));
+        Assert.True(allAdminCtx.CanAccessSite("site-super"));
+        Assert.True(allAdminCtx.CanAccessSite(null));
+
+        // Non-All actor cannot delegate DataScope = All
+        var acl = new AccessControlService(null!);
+        var (canEscalate, escErr) = acl.ValidateDelegation(ownCtx, [], [], [], [], [], DataScopes.All);
+        Assert.False(canEscalate);
+        Assert.NotNull(escErr);
+
+        // Non-Super-Admin with All scope still cannot assign SUPER_ADMIN role
+        var superRole = new RoleDocument { Id = "r-super", Code = "SUPER_ADMIN", NormalizedCode = "SUPER_ADMIN", DataScope = DataScopes.All, Permissions = PermissionCatalog.All.Select(p => p.Key).ToList() };
+        var (canGrantSuper, _) = acl.ValidateDelegation(allAdminCtx, [superRole], [], [], [], [], DataScopes.All);
+        Assert.False(canGrantSuper);
+    }
 }
 
 public class DisposableMongoAndMqttIntegrationTests

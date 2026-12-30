@@ -118,7 +118,7 @@ public static class OperationsEndpoints
 
             var since24h = DateTime.UtcNow.AddHours(-24);
             var msgFilter = Builders<MqttMessageDocument>.Filter.Gte(m => m.ReceivedAtUtc, since24h);
-            if (!(access.IsSuperAdmin && access.AllResourcesScope))
+            if (!access.HasAllDataScope)
             {
                 msgFilter &= accessibleDevIds.Count > 0
                     ? Builders<MqttMessageDocument>.Filter.In(m => m.DeviceId, accessibleDevIds.Cast<long?>())
@@ -137,7 +137,7 @@ public static class OperationsEndpoints
                 .ToList();
 
             var alertFilter = Builders<AlertDocument>.Filter.Ne(a => a.Status, "Recovered");
-            if (!(access.IsSuperAdmin && access.AllResourcesScope))
+            if (!access.HasAllDataScope)
             {
                 alertFilter &= accessibleDevIds.Count > 0
                     ? Builders<AlertDocument>.Filter.In(a => a.DeviceId, accessibleDevIds)
@@ -305,7 +305,7 @@ public static class OperationsEndpoints
             var allowedIds = await BuildScopedDeviceIdSetAsync(access, mongo, deviceId, siteId, brokerId);
 
             var filter = FilterDefinition<MqttMessageDocument>.Empty;
-            if (!(access.IsSuperAdmin && access.AllResourcesScope))
+            if (!access.HasAllDataScope)
             {
                 filter &= allowedIds.Count > 0
                     ? Builders<MqttMessageDocument>.Filter.In(m => m.DeviceId, allowedIds.Cast<long?>())
@@ -610,7 +610,7 @@ public static class OperationsEndpoints
             var filter = FilterDefinition<AuditLogDocument>.Empty;
             if (!string.IsNullOrWhiteSpace(category)) filter &= Builders<AuditLogDocument>.Filter.Eq(a => a.Category, category);
             if (!string.IsNullOrWhiteSpace(result)) filter &= Builders<AuditLogDocument>.Filter.Eq(a => a.Result, result);
-            if (!(access.IsSuperAdmin && access.AllResourcesScope))
+            if (!access.HasAllDataScope)
                 filter &= Builders<AuditLogDocument>.Filter.Or(
                     Builders<AuditLogDocument>.Filter.In(a => a.SiteId, access.SiteIds),
                     Builders<AuditLogDocument>.Filter.Eq(a => a.ActorUserId, access.UserId));

@@ -505,6 +505,7 @@ public static class AuthEndpoints
         mustChangePassword = a.MustChangePassword,
         mfaEnabled = a.MfaEnabled,
         isSuperAdmin = a.IsSuperAdmin,
+        dataScope = a.DataScope,
         allResourcesScope = a.AllResourcesScope,
         roles = a.Roles.Select(r => new { r.Id, r.Code, r.Name }).ToList(),
         permissions = a.Permissions.OrderBy(p => p).ToList(),

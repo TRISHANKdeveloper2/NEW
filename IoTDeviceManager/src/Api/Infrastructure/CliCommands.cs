@@ -1,5 +1,6 @@
 using System.Text.Json;
 using IoTDeviceManager.Api.Models;
+using IoTDeviceManager.Api.Services;
 using MongoDB.Bson;
 using MongoDB.Driver;
 
@@ -232,6 +233,7 @@ public static class CliCommands
                     Description = seed.Description,
                     IsSystem = true,
                     IsPrivileged = seed.IsPrivileged,
+                    DataScope = seed.Code == PermissionCatalog.SuperAdminCode ? DataScopes.All : DataScopes.Assigned,
                     IsArchived = false,
                     Permissions = seed.Permissions.ToList(),
                     CreatedAtUtc = DateTime.UtcNow,
@@ -240,9 +242,10 @@ public static class CliCommands
             }
             else if (existing.IsSystem && seed.Code == PermissionCatalog.SuperAdminCode)
             {
-                // Keep Super Admin aligned with full permission catalog
+                // Keep Super Admin aligned with full permission catalog and All data scope
                 var update = Builders<RoleDocument>.Update
                     .Set(r => r.Permissions, seed.Permissions.ToList())
+                    .Set(r => r.DataScope, DataScopes.All)
                     .Set(r => r.UpdatedAtUtc, DateTime.UtcNow);
                 await mongo.Roles.UpdateOneAsync(r => r.Id == existing.Id, update, cancellationToken: ct);
             }
@@ -583,6 +586,7 @@ public static class CliCommands
             Id = Guid.NewGuid().ToString(),
             UserId = user.Id,
             RoleIds = [superRole.Id],
+            DataScope = DataScopes.All,
             AllResourcesScope = true,
             UpdatedAtUtc = DateTime.UtcNow
         });

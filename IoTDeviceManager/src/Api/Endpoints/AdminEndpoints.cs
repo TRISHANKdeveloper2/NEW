@@ -13,17 +13,21 @@ public static class AdminEndpoints
     public sealed record CreateUserRequest(
         string Username, string Email, string DisplayName, string? Phone,
         string? Password, bool MustChangePassword,
-        List<string> RoleIds, List<string>? SiteIds, List<long>? BrokerIds, List<long>? DeviceIds);
+        List<string> RoleIds, List<string>? SiteIds, List<long>? BrokerIds, List<long>? DeviceIds,
+        string? DataScope = null);
 
     public sealed record UpdateUserRequest(
         string DisplayName, string Email, string? Phone, int Version,
-        List<string>? RoleIds = null, List<string>? SiteIds = null, List<long>? BrokerIds = null, List<long>? DeviceIds = null);
+        List<string>? RoleIds = null, List<string>? SiteIds = null, List<long>? BrokerIds = null, List<long>? DeviceIds = null,
+        string? DataScope = null);
 
     public sealed record AssignResourcesRequest(
-        List<string> RoleIds, List<string> SiteIds, List<long> BrokerIds, List<long> DeviceIds);
+        List<string> RoleIds, List<string> SiteIds, List<long> BrokerIds, List<long> DeviceIds,
+        string? DataScope = null);
 
     public sealed record SaveRoleRequest(
-        string Code, string Name, string Description, List<string> Permissions, int? Version = null);
+        string Code, string Name, string Description, List<string> Permissions, int? Version = null,
+        string? DataScope = null);
 
     public sealed record SaveSiteRequest(
         string Code,
@@ -91,21 +95,42 @@ public static class AdminEndpoints
                 var matchingIds = allAssignments.Where(a => a.RoleIds.Contains(roleId)).Select(a => a.UserId).ToList();
                 filter &= Builders<UserDocument>.Filter.In(u => u.Id, matchingIds);
             }
+            string ComputeEffectiveScope(UserAssignmentDocument? a)
+            {
+                var uRoles = (a?.RoleIds ?? []).Where(roleById.ContainsKey).Select(rid => roleById[rid]).ToList();
+                return ComputeEffectiveDataScope(uRoles, a);
+            }
+
             if (!string.IsNullOrWhiteSpace(siteId))
             {
-                var matchingIds = allAssignments.Where(a => a.SiteIds.Contains(siteId) || a.AllResourcesScope).Select(a => a.UserId).ToList();
+                var matchingIds = allAssignments
+                    .Where(a => a.SiteIds.Contains(siteId) || ComputeEffectiveScope(a) == DataScopes.All)
+                    .Select(a => a.UserId)
+                    .ToList();
                 filter &= Builders<UserDocument>.Filter.In(u => u.Id, matchingIds);
             }
 
-            // Scope non-super-admins to users sharing their sites (never leak Super Admins outside scope)
-            if (!access.IsSuperAdmin)
+            // Enforce DataScope on User Master visibility:
+            // - All: can see all users
+            // - Own: can only see self and users they created
+            // - Assigned: can only see self and non-All users sharing assigned sites
+            if (!access.HasAllDataScope)
             {
-                var scopedUserIds = allAssignments
-                    .Where(a => !a.AllResourcesScope && a.SiteIds.Any(s => access.SiteIds.Contains(s)))
-                    .Select(a => a.UserId)
-                    .ToHashSet();
-                scopedUserIds.Add(access.UserId);
-                filter &= Builders<UserDocument>.Filter.In(u => u.Id, scopedUserIds);
+                if (access.HasOwnOnlyScope)
+                {
+                    filter &= Builders<UserDocument>.Filter.Or(
+                        Builders<UserDocument>.Filter.Eq(u => u.Id, access.UserId),
+                        Builders<UserDocument>.Filter.Eq(u => u.CreatedByUserId, access.UserId));
+                }
+                else
+                {
+                    var scopedUserIds = allAssignments
+                        .Where(a => ComputeEffectiveScope(a) != DataScopes.All && a.SiteIds.Any(s => access.SiteIds.Contains(s)))
+                        .Select(a => a.UserId)
+                        .ToHashSet();
+                    scopedUserIds.Add(access.UserId);
+                    filter &= Builders<UserDocument>.Filter.In(u => u.Id, scopedUserIds);
+                }
             }
 
             var total = await mongo.Users.CountDocumentsAsync(filter, cancellationToken: http.RequestAborted);
@@ -118,9 +143,11 @@ public static class AdminEndpoints
             var items = users.Select(u =>
             {
                 assignByUser.TryGetValue(u.Id, out var a);
-                var userRoles = (a?.RoleIds ?? []).Where(roleById.ContainsKey).Select(rid => new { id = rid, code = roleById[rid].Code, name = roleById[rid].Name }).ToList();
+                var matchedRoles = (a?.RoleIds ?? []).Where(roleById.ContainsKey).Select(rid => roleById[rid]).ToList();
+                var userRoles = matchedRoles.Select(r => new { id = r.Id, code = r.Code, name = r.Name }).ToList();
                 var userSites = (a?.SiteIds ?? []).Where(siteById.ContainsKey).Select(sid => new { id = sid, name = siteById[sid].Name }).ToList();
                 var isLocked = u.LockoutUntilUtc.HasValue && u.LockoutUntilUtc > DateTime.UtcNow;
+                var effectiveScope = ComputeEffectiveDataScope(matchedRoles, a);
                 return new
                 {
                     u.Id,
@@ -140,7 +167,9 @@ public static class AdminEndpoints
                     sites = userSites,
                     brokerCount = a?.BrokerIds.Count ?? 0,
                     deviceCount = a?.DeviceIds.Count ?? 0,
-                    allResourcesScope = a?.AllResourcesScope ?? false
+                    dataScope = effectiveScope,
+                    dataScopeOverride = a?.DataScope,
+                    allResourcesScope = effectiveScope == DataScopes.All
                 };
             });
 
@@ -159,6 +188,16 @@ public static class AdminEndpoints
             var assignment = await mongo.UserAssignments.Find(a => a.UserId == id).FirstOrDefaultAsync(http.RequestAborted);
             var roleIds = assignment?.RoleIds ?? [];
             var roles = roleIds.Count > 0 ? await mongo.Roles.Find(r => roleIds.Contains(r.Id) && !r.IsArchived).ToListAsync() : [];
+            var effectiveScope = ComputeEffectiveDataScope(roles, assignment);
+
+            if (!access.HasAllDataScope && access.UserId != id)
+            {
+                if (access.HasOwnOnlyScope && user.CreatedByUserId != access.UserId)
+                    return HttpContextAccessExtensions.ForbiddenProblem("Access denied outside your Own data scope.");
+                if (!access.HasOwnOnlyScope && (effectiveScope == DataScopes.All || !(assignment?.SiteIds.Any(s => access.SiteIds.Contains(s)) ?? false)))
+                    return HttpContextAccessExtensions.ForbiddenProblem("Access denied outside your assigned site scope.");
+            }
+
             var effectivePermissions = roles.SelectMany(r => r.Permissions).Distinct().OrderBy(p => p).ToList();
 
             var auditHistory = await mongo.AuditLogs.Find(a => a.TargetId == id || a.ActorUserId == id)
@@ -180,15 +219,17 @@ public static class AdminEndpoints
                 user.CreatedAtUtc,
                 user.UpdatedAtUtc,
                 user.Version,
+                dataScope = effectiveScope,
                 assignment = new
                 {
                     roleIds,
                     siteIds = assignment?.SiteIds ?? [],
                     brokerIds = assignment?.BrokerIds ?? [],
                     deviceIds = assignment?.DeviceIds ?? [],
-                    allResourcesScope = assignment?.AllResourcesScope ?? false
+                    dataScope = assignment?.DataScope,
+                    allResourcesScope = effectiveScope == DataScopes.All
                 },
-                roles = roles.Select(r => new { r.Id, r.Code, r.Name }),
+                roles = roles.Select(r => new { r.Id, r.Code, r.Name, dataScope = r.NormalizedCode == PermissionCatalog.SuperAdminCode ? DataScopes.All : DataScopes.Normalize(r.DataScope) }),
                 effectivePermissions,
                 auditHistory
             });
@@ -216,7 +257,8 @@ public static class AdminEndpoints
             var deviceIds = (req.DeviceIds ?? []).Distinct().ToList();
             var resolvedDevices = deviceIds.Count > 0 ? await mongo.Devices.Find(d => deviceIds.Contains(d.Id)).ToListAsync() : [];
 
-            var (allowed, delErr) = acl.ValidateDelegation(access, targetRoles, siteIds, brokerIds, deviceIds, resolvedDevices);
+            var requestedScope = DataScopes.NormalizeOptional(req.DataScope);
+            var (allowed, delErr) = acl.ValidateDelegation(access, targetRoles, siteIds, brokerIds, deviceIds, resolvedDevices, requestedScope);
             if (!allowed) return HttpContextAccessExtensions.ForbiddenProblem(delErr!);
 
             string passwordHash;
@@ -261,6 +303,7 @@ public static class AdminEndpoints
             }
 
             var isSuper = targetRoles.Any(r => r.NormalizedCode == PermissionCatalog.SuperAdminCode);
+            var storedScopeOverride = isSuper ? DataScopes.All : requestedScope;
             await mongo.UserAssignments.InsertOneAsync(new UserAssignmentDocument
             {
                 UserId = user.Id,
@@ -268,13 +311,14 @@ public static class AdminEndpoints
                 SiteIds = siteIds,
                 BrokerIds = brokerIds,
                 DeviceIds = deviceIds,
-                AllResourcesScope = isSuper,
+                DataScope = storedScopeOverride,
+                AllResourcesScope = isSuper || storedScopeOverride == DataScopes.All,
                 UpdatedAtUtc = DateTime.UtcNow,
                 UpdatedByUserId = access.UserId
             }, cancellationToken: http.RequestAborted);
 
             await audit.LogAsync(access.UserId, access.Username, "UserCreated", "Users", "Success", "User", user.Id,
-                summary: $"Created user '{user.Username}'", changes: new { user.Username, user.Email, roleIds, siteIds, brokerIds, deviceIds });
+                summary: $"Created user '{user.Username}'", changes: new { user.Username, user.Email, roleIds, siteIds, brokerIds, deviceIds, dataScope = storedScopeOverride ?? "Inherit" });
 
             return Results.Created($"/api/v1/users/{user.Id}", new { id = user.Id, user.Username, user.Email });
         });
@@ -285,6 +329,8 @@ public static class AdminEndpoints
         {
             var access = http.GetAccessContext();
             if (!access.HasPermission("users.Edit")) return HttpContextAccessExtensions.ForbiddenProblem("Missing permission: users.Edit");
+            if (!access.IsSuperAdmin && await IsTargetSuperAdminAsync(mongo, id, http.RequestAborted))
+                return HttpContextAccessExtensions.ForbiddenProblem("Only a Super Admin can modify a Super Admin account.");
 
             var existing = await mongo.Users.Find(u => u.Id == id && !u.IsArchived).FirstOrDefaultAsync(http.RequestAborted);
             if (existing is null) return HttpContextAccessExtensions.NotFoundProblem("User not found.");
@@ -316,7 +362,9 @@ public static class AdminEndpoints
 
             if (req.RoleIds is not null)
             {
-                var err = await ApplyAssignmentAsync(id, new AssignResourcesRequest(req.RoleIds, req.SiteIds ?? [], req.BrokerIds ?? [], req.DeviceIds ?? []),
+                var currentAssign = await mongo.UserAssignments.Find(a => a.UserId == id).FirstOrDefaultAsync(http.RequestAborted);
+                var scopeToApply = req.DataScope is not null ? req.DataScope : currentAssign?.DataScope;
+                var err = await ApplyAssignmentAsync(id, new AssignResourcesRequest(req.RoleIds, req.SiteIds ?? [], req.BrokerIds ?? [], req.DeviceIds ?? [], scopeToApply),
                     access, mongo, acl, registry, audit, http.RequestAborted);
                 if (err is not null) return err;
             }
@@ -332,6 +380,8 @@ public static class AdminEndpoints
         {
             var access = http.GetAccessContext();
             if (!access.HasPermission("users.Assign")) return HttpContextAccessExtensions.ForbiddenProblem("Missing permission: users.Assign");
+            if (!access.IsSuperAdmin && await IsTargetSuperAdminAsync(mongo, id, http.RequestAborted))
+                return HttpContextAccessExtensions.ForbiddenProblem("Only a Super Admin can modify a Super Admin's scope.");
 
             var err = await ApplyAssignmentAsync(id, req, access, mongo, acl, registry, audit, http.RequestAborted);
             return err ?? Results.Ok(new { message = "Assignments updated and active live connections refreshed." });
@@ -345,6 +395,8 @@ public static class AdminEndpoints
             var neededPerm = body.IsActive ? "users.Edit" : "users.Archive";
             if (!access.HasPermission(neededPerm) && !access.HasPermission("users.Edit"))
                 return HttpContextAccessExtensions.ForbiddenProblem($"Missing permission: {neededPerm}");
+            if (!access.IsSuperAdmin && await IsTargetSuperAdminAsync(mongo, id, http.RequestAborted))
+                return HttpContextAccessExtensions.ForbiddenProblem("Only a Super Admin can change a Super Admin account's status.");
 
             if (!body.IsActive)
             {
@@ -382,6 +434,8 @@ public static class AdminEndpoints
         {
             var access = http.GetAccessContext();
             if (!access.HasPermission("users.Edit")) return HttpContextAccessExtensions.ForbiddenProblem("Missing permission: users.Edit");
+            if (!access.IsSuperAdmin && await IsTargetSuperAdminAsync(mongo, id, http.RequestAborted))
+                return HttpContextAccessExtensions.ForbiddenProblem("Only a Super Admin can unlock a Super Admin account.");
 
             await mongo.Users.UpdateOneAsync(
                 u => u.Id == id,
@@ -395,6 +449,8 @@ public static class AdminEndpoints
         {
             var access = http.GetAccessContext();
             if (!access.HasPermission("users.Edit")) return HttpContextAccessExtensions.ForbiddenProblem("Missing permission: users.Edit");
+            if (!access.IsSuperAdmin && await IsTargetSuperAdminAsync(mongo, id, http.RequestAborted))
+                return HttpContextAccessExtensions.ForbiddenProblem("Only a Super Admin can revoke a Super Admin's sessions.");
 
             await mongo.Users.UpdateOneAsync(u => u.Id == id, Builders<UserDocument>.Update.Inc(u => u.SecurityStampVersion, 1));
             await mongo.Sessions.UpdateManyAsync(
@@ -410,6 +466,8 @@ public static class AdminEndpoints
         {
             var access = http.GetAccessContext();
             if (!access.HasPermission("users.Edit")) return HttpContextAccessExtensions.ForbiddenProblem("Missing permission: users.Edit");
+            if (!access.IsSuperAdmin && await IsTargetSuperAdminAsync(mongo, id, http.RequestAborted))
+                return HttpContextAccessExtensions.ForbiddenProblem("Only a Super Admin can issue a reset link for a Super Admin account.");
 
             var user = await mongo.Users.Find(u => u.Id == id && !u.IsArchived).FirstOrDefaultAsync(http.RequestAborted);
             if (user is null) return HttpContextAccessExtensions.NotFoundProblem("User not found.");
@@ -441,6 +499,8 @@ public static class AdminEndpoints
         {
             var access = http.GetAccessContext();
             if (!access.HasPermission("users.Archive")) return HttpContextAccessExtensions.ForbiddenProblem("Missing permission: users.Archive");
+            if (!access.IsSuperAdmin && await IsTargetSuperAdminAsync(mongo, id, http.RequestAborted))
+                return HttpContextAccessExtensions.ForbiddenProblem("Only a Super Admin can archive a Super Admin account.");
 
             var assignment = await mongo.UserAssignments.Find(a => a.UserId == id).FirstOrDefaultAsync();
             var superRole = await mongo.Roles.Find(r => r.NormalizedCode == PermissionCatalog.SuperAdminCode).FirstOrDefaultAsync();
@@ -462,6 +522,27 @@ public static class AdminEndpoints
     }
 
     public sealed record StatusToggleBody(bool IsActive);
+
+    private static string ComputeEffectiveDataScope(IEnumerable<RoleDocument> roles, UserAssignmentDocument? assignment)
+    {
+        var roleList = roles as IList<RoleDocument> ?? roles.ToList();
+        if (roleList.Any(r => r.NormalizedCode == PermissionCatalog.SuperAdminCode && !r.IsArchived))
+            return DataScopes.All;
+        if (!string.IsNullOrWhiteSpace(assignment?.DataScope))
+            return DataScopes.Normalize(assignment.DataScope);
+        if (assignment?.AllResourcesScope == true)
+            return DataScopes.All;
+        if (roleList.Count > 0)
+            return roleList.Select(r => DataScopes.Normalize(r.DataScope)).OrderByDescending(DataScopes.Rank).First();
+        return DataScopes.Assigned;
+    }
+
+    private static async Task<bool> IsTargetSuperAdminAsync(MongoContext mongo, string targetUserId, CancellationToken ct)
+    {
+        var superRole = await mongo.Roles.Find(r => r.NormalizedCode == PermissionCatalog.SuperAdminCode && !r.IsArchived).FirstOrDefaultAsync(ct);
+        if (superRole is null) return false;
+        return await mongo.UserAssignments.Find(a => a.UserId == targetUserId && a.RoleIds.Contains(superRole.Id)).AnyAsync(ct);
+    }
 
     private static async Task<IResult?> ApplyAssignmentAsync(
         string userId, AssignResourcesRequest req, UserAccessContext access,
@@ -492,10 +573,12 @@ public static class AdminEndpoints
         var deviceIds = (req.DeviceIds ?? []).Distinct().ToList();
         var resolvedDevices = deviceIds.Count > 0 ? await mongo.Devices.Find(d => deviceIds.Contains(d.Id)).ToListAsync(ct) : [];
 
-        var (allowed, delErr) = acl.ValidateDelegation(access, targetRoles, siteIds, brokerIds, deviceIds, resolvedDevices);
+        var requestedScope = DataScopes.NormalizeOptional(req.DataScope);
+        var (allowed, delErr) = acl.ValidateDelegation(access, targetRoles, siteIds, brokerIds, deviceIds, resolvedDevices, requestedScope);
         if (!allowed) return HttpContextAccessExtensions.ForbiddenProblem(delErr!);
 
         var isSuper = targetRoles.Any(r => r.NormalizedCode == PermissionCatalog.SuperAdminCode);
+        var storedScopeOverride = isSuper ? DataScopes.All : requestedScope;
         await mongo.UserAssignments.ReplaceOneAsync(
             a => a.UserId == userId,
             new UserAssignmentDocument
@@ -506,7 +589,8 @@ public static class AdminEndpoints
                 SiteIds = siteIds,
                 BrokerIds = brokerIds,
                 DeviceIds = deviceIds,
-                AllResourcesScope = isSuper,
+                DataScope = storedScopeOverride,
+                AllResourcesScope = isSuper || storedScopeOverride == DataScopes.All,
                 UpdatedAtUtc = DateTime.UtcNow,
                 UpdatedByUserId = access.UserId
             },
@@ -516,7 +600,7 @@ public static class AdminEndpoints
         // Evict active SignalR subscriptions immediately so scope changes take effect right away
         registry.EvictUser(userId);
         await audit.LogAsync(access.UserId, access.Username, "UserAssignmentsUpdated", "Users", "Success", "User", userId,
-            changes: new { roleIds, siteIds, brokerIds, deviceIds });
+            changes: new { roleIds, siteIds, brokerIds, deviceIds, dataScope = storedScopeOverride ?? "Inherit" });
         return null;
     }
 
@@ -549,6 +633,7 @@ public static class AdminEndpoints
             return Results.Ok(roles.Select(r => new
             {
                 r.Id, r.Code, r.Name, r.Description, r.IsSystem, r.IsPrivileged, r.Permissions, r.Version, r.CreatedAtUtc, r.UpdatedAtUtc,
+                dataScope = r.NormalizedCode == PermissionCatalog.SuperAdminCode ? DataScopes.All : DataScopes.Normalize(r.DataScope),
                 assignedUserCount = assignments.Count(a => a.RoleIds.Contains(r.Id))
             }));
         });
@@ -559,9 +644,12 @@ public static class AdminEndpoints
             if (!access.HasPermission("roles.Create")) return HttpContextAccessExtensions.ForbiddenProblem("Missing permission: roles.Create");
 
             var validPerms = (req.Permissions ?? []).Where(PermissionCatalog.ValidKeys.Contains).Distinct().ToList();
-            // Anti-escalation: non-Super-Admins cannot grant permissions they do not possess
+            var dataScope = DataScopes.Normalize(req.DataScope, DataScopes.Assigned);
+            // Anti-escalation: non-Super-Admins cannot grant permissions or wider DataScope beyond their own authority
             if (!access.IsSuperAdmin && validPerms.Any(p => !access.HasPermission(p)))
                 return HttpContextAccessExtensions.ForbiddenProblem("Cannot create a role granting permissions beyond your own authority.");
+            if (!access.IsSuperAdmin && DataScopes.Rank(dataScope) > DataScopes.Rank(access.DataScope))
+                return HttpContextAccessExtensions.ForbiddenProblem($"Cannot create a role with DataScope '{dataScope}' wider than your own '{access.DataScope}' scope.");
 
             var norm = req.Code.Trim().ToUpperInvariant().Replace(' ', '_');
             var role = new RoleDocument
@@ -572,6 +660,7 @@ public static class AdminEndpoints
                 Description = req.Description?.Trim() ?? "",
                 IsSystem = false,
                 IsPrivileged = validPerms.Any(p => p.StartsWith("users.") || p.StartsWith("roles.") || p.StartsWith("brokers.ManageCredentials")),
+                DataScope = dataScope,
                 Permissions = validPerms
             };
 
@@ -584,7 +673,7 @@ public static class AdminEndpoints
                 return Results.Problem(title: "Duplicate Role", detail: $"Role code '{norm}' already exists.", statusCode: 409);
             }
 
-            await audit.LogAsync(access.UserId, access.Username, "RoleCreated", "Roles", "Success", "Role", role.Id, changes: new { role.Code, role.Permissions });
+            await audit.LogAsync(access.UserId, access.Username, "RoleCreated", "Roles", "Success", "Role", role.Id, changes: new { role.Code, role.DataScope, role.Permissions });
             return Results.Created($"/api/v1/roles/{role.Id}", role);
         });
 
@@ -595,6 +684,11 @@ public static class AdminEndpoints
 
             var src = await mongo.Roles.Find(r => r.Id == id && !r.IsArchived).FirstOrDefaultAsync(http.RequestAborted);
             if (src is null) return HttpContextAccessExtensions.NotFoundProblem("Role not found.");
+            var srcScope = src.NormalizedCode == PermissionCatalog.SuperAdminCode ? DataScopes.All : DataScopes.Normalize(src.DataScope);
+            if (!access.IsSuperAdmin && src.Permissions.Any(p => !access.HasPermission(p)))
+                return HttpContextAccessExtensions.ForbiddenProblem("Cannot clone a role with permissions beyond your own authority.");
+            if (!access.IsSuperAdmin && DataScopes.Rank(srcScope) > DataScopes.Rank(access.DataScope))
+                return HttpContextAccessExtensions.ForbiddenProblem("Cannot clone a role with a wider DataScope than your own.");
 
             var suffix = Guid.NewGuid().ToString("N")[..5].ToUpperInvariant();
             var clone = new RoleDocument
@@ -605,6 +699,7 @@ public static class AdminEndpoints
                 Description = src.Description,
                 IsSystem = false,
                 IsPrivileged = src.IsPrivileged,
+                DataScope = srcScope,
                 Permissions = src.Permissions.ToList()
             };
             await mongo.Roles.InsertOneAsync(clone, cancellationToken: http.RequestAborted);
@@ -623,24 +718,28 @@ public static class AdminEndpoints
                 return Results.Problem(title: "Protected Role", detail: "Super Admin built-in invariants cannot be restricted.", statusCode: 400);
 
             var validPerms = (req.Permissions ?? []).Where(PermissionCatalog.ValidKeys.Contains).Distinct().ToList();
+            var dataScope = DataScopes.Normalize(req.DataScope, DataScopes.Normalize(role.DataScope));
             if (!access.IsSuperAdmin && validPerms.Any(p => !access.HasPermission(p)))
                 return HttpContextAccessExtensions.ForbiddenProblem("Cannot grant permissions beyond your own authority.");
+            if (!access.IsSuperAdmin && DataScopes.Rank(dataScope) > DataScopes.Rank(access.DataScope))
+                return HttpContextAccessExtensions.ForbiddenProblem($"Cannot set DataScope '{dataScope}' wider than your own '{access.DataScope}' scope.");
 
             await mongo.Roles.UpdateOneAsync(
                 r => r.Id == id,
                 Builders<RoleDocument>.Update
                     .Set(r => r.Name, req.Name.Trim())
                     .Set(r => r.Description, req.Description?.Trim() ?? "")
+                    .Set(r => r.DataScope, dataScope)
                     .Set(r => r.Permissions, validPerms)
                     .Set(r => r.UpdatedAtUtc, DateTime.UtcNow)
                     .Inc(r => r.Version, 1),
                 cancellationToken: http.RequestAborted);
 
-            // Evict live SignalR connections for users holding this role so reduced rights apply immediately
+            // Evict live SignalR connections for users holding this role so reduced/expanded scope & rights apply immediately
             var affected = await mongo.UserAssignments.Find(a => a.RoleIds.Contains(id)).Project(a => a.UserId).ToListAsync();
             foreach (var uid in affected) registry.EvictUser(uid);
 
-            await audit.LogAsync(access.UserId, access.Username, "RoleUpdated", "Roles", "Success", "Role", id, changes: new { req.Name, validPerms });
+            await audit.LogAsync(access.UserId, access.Username, "RoleUpdated", "Roles", "Success", "Role", id, changes: new { req.Name, dataScope, validPerms });
             return Results.Ok(new { message = "Role updated." });
         });
 

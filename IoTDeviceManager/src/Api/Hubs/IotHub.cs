@@ -46,7 +46,7 @@ public sealed class IotHub : Hub
         foreach (var did in deviceIds)
             await Groups.AddToGroupAsync(Context.ConnectionId, GroupNames.Device(did));
 
-        if (access.IsSuperAdmin && access.AllResourcesScope)
+        if (access.HasAllDataScope)
             await Groups.AddToGroupAsync(Context.ConnectionId, GroupNames.SuperAdmin);
         else
         {

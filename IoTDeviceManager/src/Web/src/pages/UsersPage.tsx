@@ -19,13 +19,18 @@ interface UserRow {
   sites: { id: string; name: string }[];
   brokerCount: number;
   deviceCount: number;
+  dataScope?: string;
+  dataScopeOverride?: string | null;
   allResourcesScope: boolean;
 }
 
-interface RoleOpt { id: string; code: string; name: string; permissions: string[]; }
+interface RoleOpt { id: string; code: string; name: string; dataScope?: string; permissions: string[]; }
 interface SiteOpt { id: string; name: string; code: string; }
 interface BrokerOpt { id: number; name: string; }
 interface DeviceOpt { id: number; deviceCode: string; name: string; siteId?: string | null; }
+
+const scopeBadgeClass = (scope?: string) =>
+  scope === 'All' ? 'text-bg-primary' : scope === 'Own' ? 'text-bg-warning' : 'text-bg-info';
 
 export const UsersPage: React.FC = () => {
   const { hasPerm } = useAuth();
@@ -41,10 +46,12 @@ export const UsersPage: React.FC = () => {
 
   const [newUser, setNewUser] = useState({
     username: '', email: '', displayName: '', phone: '', password: '',
+    dataScope: '',
     roleIds: [] as string[], siteIds: [] as string[], brokerIds: [] as number[], deviceIds: [] as number[],
   });
 
   const [editAssign, setEditAssign] = useState({
+    dataScope: '',
     roleIds: [] as string[], siteIds: [] as string[], brokerIds: [] as number[], deviceIds: [] as number[],
   });
 
@@ -70,9 +77,14 @@ export const UsersPage: React.FC = () => {
     e.preventDefault();
     setBanner(null);
     try {
-      await api.post('/api/v1/users', { ...newUser, mustChangePassword: true, password: newUser.password || null });
+      await api.post('/api/v1/users', {
+        ...newUser,
+        dataScope: newUser.dataScope || null,
+        mustChangePassword: true,
+        password: newUser.password || null,
+      });
       setShowCreate(false);
-      setNewUser({ username: '', email: '', displayName: '', phone: '', password: '', roleIds: [], siteIds: [], brokerIds: [], deviceIds: [] });
+      setNewUser({ username: '', email: '', displayName: '', phone: '', password: '', dataScope: '', roleIds: [], siteIds: [], brokerIds: [], deviceIds: [] });
       setBanner({ type: 'success', text: 'User created. Issue a one-time reset link if no initial password was supplied.' });
       await qc.invalidateQueries({ queryKey: ['users'] });
     } catch (err) {
@@ -82,17 +94,26 @@ export const UsersPage: React.FC = () => {
 
   const openAssign = async (u: UserRow) => {
     setBanner(null);
-    const detail = await api.get<{ assignment: { roleIds: string[]; siteIds: string[]; brokerIds: number[]; deviceIds: number[] } }>(`/api/v1/users/${u.id}`);
-    setEditAssign(detail.assignment);
+    const detail = await api.get<{ assignment: { roleIds: string[]; siteIds: string[]; brokerIds: number[]; deviceIds: number[]; dataScope?: string | null } }>(`/api/v1/users/${u.id}`);
+    setEditAssign({
+      roleIds: detail.assignment.roleIds,
+      siteIds: detail.assignment.siteIds,
+      brokerIds: detail.assignment.brokerIds,
+      deviceIds: detail.assignment.deviceIds,
+      dataScope: detail.assignment.dataScope || '',
+    });
     setAssignTarget(u);
   };
 
   const saveAssign = async () => {
     if (!assignTarget) return;
     try {
-      await api.put(`/api/v1/users/${assignTarget.id}/assignments`, editAssign);
+      await api.put(`/api/v1/users/${assignTarget.id}/assignments`, {
+        ...editAssign,
+        dataScope: editAssign.dataScope || null,
+      });
       setAssignTarget(null);
-      setBanner({ type: 'success', text: 'Assignments updated. Active live connections were refreshed immediately.' });
+      setBanner({ type: 'success', text: 'Assignments & DataScope updated. Active live connections were refreshed immediately.' });
       await qc.invalidateQueries({ queryKey: ['users'] });
     } catch (err) {
       setBanner({ type: 'danger', text: (err as ApiError).detail });
@@ -182,7 +203,16 @@ export const UsersPage: React.FC = () => {
                 <label className="form-label small">Initial Password (optional)</label>
                 <input type="password" className="form-control" autoComplete="new-password" value={newUser.password} onChange={(e) => setNewUser({ ...newUser, password: e.target.value })} placeholder="Blank = reset link required" />
               </div>
-              <div className="col-md-6">
+              <div className="col-md-4">
+                <label className="form-label small fw-semibold">Data Scope Override</label>
+                <select className="form-select form-select-sm" value={newUser.dataScope} onChange={(e) => setNewUser({ ...newUser, dataScope: e.target.value })}>
+                  <option value="">Inherit from assigned role(s)</option>
+                  <option value="Own">Own (only items created by user)</option>
+                  <option value="Assigned">Assigned (assigned sites/devices)</option>
+                  <option value="All">All (see all records, incl. Super Admin&apos;s)</option>
+                </select>
+              </div>
+              <div className="col-md-4">
                 <label className="form-label small fw-semibold">Assign Roles</label>
                 <div className="d-flex flex-wrap gap-2">
                   {roles.map((r) => (
@@ -193,7 +223,7 @@ export const UsersPage: React.FC = () => {
                   ))}
                 </div>
               </div>
-              <div className="col-md-6">
+              <div className="col-md-4">
                 <label className="form-label small fw-semibold">Assign Sites</label>
                 <div className="d-flex flex-wrap gap-2">
                   {sites.map((s) => (
@@ -222,6 +252,18 @@ export const UsersPage: React.FC = () => {
           <div className="panel-body">
             <div className="row g-3">
               <div className="col-md-6">
+                <div className="mb-3">
+                  <label className="form-label small fw-semibold mb-1">Data Scope Override</label>
+                  <select className="form-select form-select-sm" value={editAssign.dataScope} onChange={(e) => setEditAssign({ ...editAssign, dataScope: e.target.value })}>
+                    <option value="">Inherit from assigned role(s)</option>
+                    <option value="Own">Own (only created/assigned items)</option>
+                    <option value="Assigned">Assigned (assigned sites/brokers/devices)</option>
+                    <option value="All">All (see all records, incl. Super Admin&apos;s)</option>
+                  </select>
+                  <div className="form-text small">
+                    Giving an Admin <code>All</code> lets them view and manage records created by Super Admin within their role permissions.
+                  </div>
+                </div>
                 <div className="small fw-semibold mb-1">Roles</div>
                 <div className="d-flex flex-wrap gap-2 mb-3">
                   {roles.map((r) => (
@@ -316,7 +358,17 @@ export const UsersPage: React.FC = () => {
                   </td>
                   <td>{u.roles.map((r) => <span key={r.id} className="badge text-bg-light border me-1">{r.name}</span>)}</td>
                   <td className="small">
-                    {u.allResourcesScope ? <span className="badge text-bg-dark">All Resources</span> : `${u.sites.length} site(s), ${u.deviceCount} device(s)`}
+                    <span className={`badge ${scopeBadgeClass(u.dataScope || (u.allResourcesScope ? 'All' : 'Assigned'))} me-1`}>
+                      Scope: {u.dataScope || (u.allResourcesScope ? 'All' : 'Assigned')}
+                    </span>
+                    {!u.allResourcesScope && u.dataScope !== 'All' && (
+                      <div className="text-muted mt-1" style={{ fontSize: '0.75rem' }}>
+                        {u.sites.length} site(s), {u.deviceCount} device(s)
+                      </div>
+                    )}
+                    {u.dataScopeOverride && (
+                      <div className="text-muted" style={{ fontSize: '0.7rem' }}>Override</div>
+                    )}
                   </td>
                   <td>
                     {u.isLocked ? <span className="status-badge status-failed">Locked</span>

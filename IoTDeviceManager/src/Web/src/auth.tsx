@@ -16,6 +16,7 @@ export interface AuthUser {
   mustChangePassword: boolean;
   mfaEnabled: boolean;
   isSuperAdmin: boolean;
+  dataScope?: string;
   allResourcesScope: boolean;
   roles: RoleSummary[];
   permissions: string[];

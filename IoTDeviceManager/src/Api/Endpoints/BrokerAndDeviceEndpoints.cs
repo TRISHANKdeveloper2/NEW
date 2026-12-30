@@ -111,7 +111,7 @@ public static class BrokerAndDeviceEndpoints
             var access = http.GetAccessContext();
             if (!access.HasPermission("brokers.Create")) return HttpContextAccessExtensions.ForbiddenProblem("Missing permission: brokers.Create");
             if (modeOpts.Value.ReadOnly) return Results.Problem(title: "Read-Only Mode", detail: "Application is in read-only mode (App__ReadOnly=true).", statusCode: 403);
-            if (!access.IsSuperAdmin && !access.CanAccessSite(req.SiteId))
+            if (!access.HasAllDataScope && !access.CanAccessSite(req.SiteId))
                 return HttpContextAccessExtensions.ForbiddenProblem("Cannot create broker for a site outside your scope.");
 
             var dest = await destGuard.ValidateAsync(req.Host, req.Port, http.RequestAborted);
@@ -448,7 +448,7 @@ public static class BrokerAndDeviceEndpoints
             var access = http.GetAccessContext();
             if (!access.HasPermission("devices.Create")) return HttpContextAccessExtensions.ForbiddenProblem("Missing permission: devices.Create");
 
-            if (!access.IsSuperAdmin && !access.CanAccessSite(req.SiteId))
+            if (!access.HasAllDataScope && !access.CanAccessSite(req.SiteId))
                 return HttpContextAccessExtensions.ForbiddenProblem("Cannot register a device in a site outside your scope.");
 
             var broker = await mongo.Brokers.Find(b => b.Id == req.BrokerId && !b.IsArchived).FirstOrDefaultAsync(http.RequestAborted);

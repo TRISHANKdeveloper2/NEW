@@ -8,6 +8,7 @@ interface RoleDto {
   code: string;
   name: string;
   description: string;
+  dataScope: 'Own' | 'Assigned' | 'All';
   isSystem: boolean;
   isPrivileged: boolean;
   permissions: string[];
@@ -20,12 +21,15 @@ interface PermCatalog {
   permissions: { key: string; module: string; action: string; description: string }[];
 }
 
+const scopeBadgeClass = (scope: string) =>
+  scope === 'All' ? 'text-bg-primary' : scope === 'Own' ? 'text-bg-warning' : 'text-bg-info';
+
 export const RolesPage: React.FC = () => {
   const { hasPerm } = useAuth();
   const qc = useQueryClient();
   const [selected, setSelected] = useState<RoleDto | null>(null);
   const [isNew, setIsNew] = useState(false);
-  const [form, setForm] = useState({ code: '', name: '', description: '', permissions: [] as string[] });
+  const [form, setForm] = useState({ code: '', name: '', description: '', dataScope: 'Assigned' as 'Own' | 'Assigned' | 'All', permissions: [] as string[] });
   const [permSearch, setPermSearch] = useState('');
   const [banner, setBanner] = useState<{ type: 'success' | 'danger'; text: string } | null>(null);
 
@@ -35,13 +39,13 @@ export const RolesPage: React.FC = () => {
   const startCreate = () => {
     setIsNew(true);
     setSelected(null);
-    setForm({ code: '', name: '', description: '', permissions: [] });
+    setForm({ code: '', name: '', description: '', dataScope: 'Assigned', permissions: [] });
   };
 
   const openRole = (r: RoleDto) => {
     setIsNew(false);
     setSelected(r);
-    setForm({ code: r.code, name: r.name, description: r.description, permissions: [...r.permissions] });
+    setForm({ code: r.code, name: r.name, description: r.description, dataScope: r.dataScope || 'Assigned', permissions: [...r.permissions] });
   };
 
   const togglePerm = (key: string) => {
@@ -106,7 +110,7 @@ export const RolesPage: React.FC = () => {
       <div className="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
         <div>
           <h1 className="h4 fw-bold mb-0">Role Master &amp; Permission Matrix</h1>
-          <small className="text-muted">Deny by default. Action and resource scope are evaluated together on every API endpoint and SignalR group.</small>
+          <small className="text-muted">Deny by default. Action permissions and DataScope (Own / Assigned / All) are evaluated together on every API endpoint and SignalR group.</small>
         </div>
         {hasPerm('roles.Create') && (
           <button type="button" className="btn btn-accent" onClick={startCreate}>
@@ -124,9 +128,12 @@ export const RolesPage: React.FC = () => {
             <div className="list-group list-group-flush">
               {roles.map((r) => (
                 <div key={r.id} className={`list-group-item ${selected?.id === r.id ? 'bg-light' : ''}`}>
-                  <div className="d-flex justify-content-between align-items-start">
+                  <div className="d-flex justify-content-between align-items-start gap-2">
                     <div>
-                      <div className="fw-semibold">{r.name} {r.isSystem && <span className="badge text-bg-secondary ms-1">System</span>}</div>
+                      <div className="fw-semibold">
+                        {r.name} {r.isSystem && <span className="badge text-bg-secondary ms-1">System</span>}
+                        <span className={`badge ${scopeBadgeClass(r.dataScope || 'Assigned')} ms-1`}>Scope: {r.dataScope || 'Assigned'}</span>
+                      </div>
                       <div className="small text-muted mono">{r.code} · {r.permissions.length} perms · {r.assignedUserCount} user(s)</div>
                     </div>
                   </div>
@@ -153,17 +160,35 @@ export const RolesPage: React.FC = () => {
               </div>
               <div className="panel-body">
                 <div className="row g-2 mb-3">
-                  <div className="col-md-4">
+                  <div className="col-md-3">
                     <label className="form-label small fw-semibold">Code</label>
                     <input className="form-control form-control-sm mono" disabled={!isNew} value={form.code} onChange={(e) => setForm({ ...form, code: e.target.value })} placeholder="FIELD_SUPERVISOR" />
                   </div>
-                  <div className="col-md-4">
+                  <div className="col-md-3">
                     <label className="form-label small fw-semibold">Display Name</label>
                     <input className="form-control form-control-sm" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
                   </div>
-                  <div className="col-md-4">
+                  <div className="col-md-3">
+                    <label className="form-label small fw-semibold">Default Data Scope</label>
+                    <select
+                      className="form-select form-select-sm"
+                      disabled={selected?.code === 'SUPER_ADMIN'}
+                      value={selected?.code === 'SUPER_ADMIN' ? 'All' : form.dataScope}
+                      onChange={(e) => setForm({ ...form, dataScope: e.target.value as 'Own' | 'Assigned' | 'All' })}
+                    >
+                      <option value="Own">Own (created by user)</option>
+                      <option value="Assigned">Assigned (assigned sites/devices)</option>
+                      <option value="All">All (see all records)</option>
+                    </select>
+                  </div>
+                  <div className="col-md-3">
                     <label className="form-label small fw-semibold">Description</label>
                     <input className="form-control form-control-sm" value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} />
+                  </div>
+                  <div className="col-12">
+                    <div className="form-text small">
+                      <strong>DataScope guide:</strong> <code>Own</code> = only items this user creates or is directly granted · <code>Assigned</code> = assigned sites/brokers/devices · <code>All</code> = all records across the deployment (including Super Admin&apos;s records) within checked module permissions.
+                    </div>
                   </div>
                 </div>
 

@@ -339,6 +339,7 @@ public class RoleDocument
     public bool IsSystem { get; set; } = false;
     public bool IsPrivileged { get; set; } = false;
     public bool IsArchived { get; set; } = false;
+    public string DataScope { get; set; } = "Assigned"; // Own | Assigned | All
     public List<string> Permissions { get; set; } = [];
     public int Version { get; set; } = 1;
     public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
@@ -364,7 +365,8 @@ public class UserAssignmentDocument
     public List<string> SiteIds { get; set; } = [];
     public List<long> BrokerIds { get; set; } = [];
     public List<long> DeviceIds { get; set; } = [];
-    public bool AllResourcesScope { get; set; } = false; // Only for Super Admin
+    public string? DataScope { get; set; } // null = inherit from roles; otherwise Own | Assigned | All
+    public bool AllResourcesScope { get; set; } = false;
     public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;
     public string? UpdatedByUserId { get; set; }
 }
