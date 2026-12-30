@@ -2,6 +2,7 @@ services:
   - type: web
     name: iot-device-manager
     runtime: docker
+    rootDir: IoTDeviceManager
     dockerfilePath: ./Dockerfile
     dockerContext: .
     # Select the region closest to your MongoDB Atlas cluster and MQTT broker.
