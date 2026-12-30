@@ -248,11 +248,12 @@ public sealed class MqttWorkerService : BackgroundService
         {
             try
             {
-                var filter = new MqttTopicFilterBuilder()
+                var filterBuilder = new MqttTopicFilterBuilder()
                     .WithTopic(topic)
-                    .WithAtLeastOnceQoS()
-                    .WithRetainAsPublished(true)
-                    .Build();
+                    .WithAtLeastOnceQoS();
+                if (rt.Client.Options.ProtocolVersion == MqttProtocolVersion.V500)
+                    filterBuilder.WithRetainAsPublished(true);
+                var filter = filterBuilder.Build();
                 await rt.Client.SubscribeAsync(filter, ct);
                 rt.Subscriptions.Add(topic);
             }
