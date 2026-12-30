@@ -32,12 +32,13 @@ COPY --from=api-build --chown=iotapp:iotapp /app/publish ./
 ENV ASPNETCORE_ENVIRONMENT=Production \
     DOTNET_EnableDiagnostics=0 \
     PORT=8080 \
-    ASPNETCORE_URLS=""
+    ASPNETCORE_URLS="" \
+    ASPNETCORE_HTTP_PORTS=""
 
 EXPOSE 8080
 USER iotapp
 
-HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD curl -fsS http://127.0.0.1:${PORT:-8080}/health/live || exit 1
 
 ENTRYPOINT ["dotnet", "IoTDeviceManager.Api.dll"]

@@ -65,7 +65,21 @@ public sealed class SimulatorService : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        await _runtimeSettings.GetAsync(forceRefresh: true, stoppingToken);
+        // Yield immediately so Kestrel binds PORT right away even if MongoDB Atlas is slow during cold start.
+        await Task.Yield();
+        try
+        {
+            await _runtimeSettings.GetAsync(forceRefresh: true, stoppingToken);
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            return;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Initial simulator settings load failed; continuing with env defaults.");
+        }
+
         _logger.LogInformation("Persistent Virtual Bench supervisor started (enabled={En}).", IsEnabled);
         while (!stoppingToken.IsCancellationRequested)
         {
@@ -117,7 +131,14 @@ public sealed class SimulatorService : BackgroundService
             {
                 _logger.LogWarning(ex, "Error in simulator supervision loop");
             }
-            await Task.Delay(TimeSpan.FromSeconds(3), stoppingToken);
+            try
+            {
+                await Task.Delay(TimeSpan.FromSeconds(3), stoppingToken);
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                break;
+            }
         }
     }
 

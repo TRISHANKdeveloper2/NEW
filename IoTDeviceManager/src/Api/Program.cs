@@ -61,6 +61,13 @@ builder.Services.AddSingleton<HubEventDispatcher>();
 builder.Services.AddSingleton<TelemetryProcessor>();
 builder.Services.AddSingleton<RuntimeSettingsService>();
 
+builder.Services.Configure<HostOptions>(opts =>
+{
+    // A transient MongoDB/MQTT blip in a background worker must NEVER kill the web server (causes 502s).
+    opts.BackgroundServiceExceptionBehavior = BackgroundServiceExceptionBehavior.Ignore;
+    opts.ShutdownTimeout = TimeSpan.FromSeconds(8);
+});
+
 builder.Services.AddSingleton<MqttWorkerService>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<MqttWorkerService>());
 

@@ -109,14 +109,39 @@ public sealed class MqttWorkerService : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        await _runtimeSettings.GetAsync(forceRefresh: true, stoppingToken);
+        // Yield immediately so Kestrel binds PORT right away even if MongoDB Atlas is slow during cold start.
+        await Task.Yield();
+        try
+        {
+            await _runtimeSettings.GetAsync(forceRefresh: true, stoppingToken);
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            return;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Initial runtime settings load failed; continuing with env defaults and retrying.");
+        }
+
         _logger.LogInformation("MQTT ingestion worker started (active={Active}, instance={InstanceId}).", IsIngestionActive, _instanceId);
 
         // Start bounded queue consumer pool (supervision loop checks effective settings dynamically)
         var workers = Enumerable.Range(0, 2).Select(_ => Task.Run(() => ConsumeQueueAsync(stoppingToken), stoppingToken));
         var monitor = Task.Run(() => RunSupervisionLoopAsync(stoppingToken), stoppingToken);
 
-        await Task.WhenAll(workers.Append(monitor));
+        try
+        {
+            await Task.WhenAll(workers.Append(monitor));
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            // Expected during graceful shutdown
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "MQTT worker loop terminated unexpectedly.");
+        }
     }
 
     private async Task ConsumeQueueAsync(CancellationToken ct)
@@ -193,13 +218,28 @@ public sealed class MqttWorkerService : BackgroundService
                 _logger.LogWarning(ex, "Error in MQTT supervision loop");
             }
 
-            await Task.Delay(TimeSpan.FromSeconds(5), ct);
+            try
+            {
+                await Task.Delay(TimeSpan.FromSeconds(5), ct);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                break;
+            }
         }
 
-        // Graceful shutdown: disconnect all brokers & release leases
+        // Graceful shutdown with a bounded timeout so Render rolling restarts never hang waiting on MQTT/Atlas
+        using var shutdownCts = new CancellationTokenSource(TimeSpan.FromSeconds(4));
         foreach (var id in _brokers.Keys.ToList())
         {
-            await DisconnectBrokerAsync(id, "Service shutting down", CancellationToken.None);
+            try
+            {
+                await DisconnectBrokerAsync(id, "Service shutting down", shutdownCts.Token);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "Ignoring error while disconnecting broker {BrokerId} during shutdown.", id);
+            }
         }
     }
 
@@ -230,8 +270,8 @@ public sealed class MqttWorkerService : BackgroundService
             catch { /* best effort cleanup */ }
         }
 
-        await _mongo.ReleaseLeaseAsync(brokerId, _instanceId, ct);
-        await UpdateBrokerStateAsync(brokerId, "Disconnected", reason, null, ct);
+        try { await _mongo.ReleaseLeaseAsync(brokerId, _instanceId, ct); } catch { /* best effort */ }
+        try { await UpdateBrokerStateAsync(brokerId, "Disconnected", reason, null, ct); } catch { /* best effort */ }
     }
 
     public async Task SyncSubscriptionsAsync(long brokerId, CancellationToken ct = default)
