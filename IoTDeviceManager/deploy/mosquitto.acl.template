@@ -1,0 +1,25 @@
+# ============================================================
+# Per-identity MQTT ACL Template for IoTDeviceManager
+# Separate identities: backend app account vs per-device accounts
+# ============================================================
+
+# Backend application server account (iotdm-server)
+user iotdm-server
+topic read devices/+/telemetry
+topic read devices/+/status
+topic read devices/+/ack
+topic write devices/+/command
+topic readwrite test/#
+topic readwrite sim/#
+
+# Physical device PUMP001 — isolated to its own topics ONLY
+user dev-pump001
+topic write devices/PUMP001/telemetry
+topic write devices/PUMP001/status
+topic write devices/PUMP001/ack
+topic read devices/PUMP001/command
+
+# Read-only sensor ROOM02 — telemetry only, no command rights
+user dev-room02
+topic write devices/ROOM02/telemetry
+topic write devices/ROOM02/status

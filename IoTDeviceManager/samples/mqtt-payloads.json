@@ -1,0 +1,47 @@
+{
+  "pump001_telemetry": {
+    "deviceId": "PUMP001",
+    "pumpStatus": "ON",
+    "voltage": 230,
+    "current": 4.2,
+    "pressure": 2.5,
+    "flowRate": 25,
+    "motorTemperature": 42,
+    "waterLevel": 75,
+    "faultCode": null,
+    "timestamp": "2026-12-30T10:00:00Z"
+  },
+  "pump001_command_start": {
+    "deviceId": "PUMP001",
+    "commandId": "721b1248-8e77-4f73-9660-46154bdd9279",
+    "command": "START"
+  },
+  "pump001_ack_success": {
+    "deviceId": "PUMP001",
+    "commandId": "721b1248-8e77-4f73-9660-46154bdd9279",
+    "status": "SUCCESS",
+    "pumpStatus": "ON"
+  },
+  "pump001_ack_failed": {
+    "deviceId": "PUMP001",
+    "commandId": "721b1248-8e77-4f73-9660-46154bdd9279",
+    "status": "FAILED",
+    "reason": "INTERLOCK_OPEN"
+  },
+  "room02_nested_telemetry": {
+    "id": "ROOM02",
+    "data": {
+      "tempC": 26.4,
+      "rh": 61
+    }
+  },
+  "room02_field_mapping": {
+    "deviceId": "id",
+    "temperature": "data.tempC",
+    "humidity": "data.rh"
+  },
+  "status_lwt_offline": {
+    "deviceId": "PUMP001",
+    "status": "OFFLINE"
+  }
+}

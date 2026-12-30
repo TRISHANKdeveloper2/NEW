@@ -1,0 +1,19 @@
+# Isolated local test stack — disposable MongoDB + Mosquitto with separate localhost ports.
+# NEVER point at production Atlas or real equipment.
+services:
+  mongo-test:
+    image: mongo:7
+    container_name: iotdm-mongo-test
+    ports:
+      - "127.0.0.1:27019:27017"
+    tmpfs:
+      - /data/db
+    command: ["mongod", "--quiet", "--bind_ip_all"]
+
+  mosquitto-test:
+    image: eclipse-mosquitto:2
+    container_name: iotdm-mosquitto-test
+    ports:
+      - "127.0.0.1:18883:1883"
+    volumes:
+      - ./mosquitto.test.conf:/mosquitto/config/mosquitto.conf:ro

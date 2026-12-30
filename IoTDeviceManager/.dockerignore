@@ -1,0 +1,33 @@
+# Version control & docs
+.git
+.gitignore
+README.md
+docs/
+samples/
+tests/
+deploy/
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+*.pfx
+*.pem
+*.key
+*.crt
+*.p12
+secrets/
+keys/
+data-protection-keys/
+**/appsettings.Local.json
+**/appsettings.Development.json
+
+# Build artifacts & deps
+**/bin
+**/obj
+**/node_modules
+**/dist
+**/TestResults
+**/logs
+**/*.log
+src/Api/wwwroot

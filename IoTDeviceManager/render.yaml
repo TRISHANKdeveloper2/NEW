@@ -1,0 +1,44 @@
+services:
+  - type: web
+    name: iot-device-manager
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    # Select the region closest to your MongoDB Atlas cluster and MQTT broker.
+    region: singapore
+    plan: free
+    healthCheckPath: /health/ready
+    autoDeploy: false
+    envVars:
+      - key: ASPNETCORE_ENVIRONMENT
+        value: Production
+      - key: Mongo__Database
+        value: IoTDeviceManager
+      - key: ConnectionStrings__Mongo
+        sync: false
+      - key: Security__CredentialEncryptionKey
+        sync: false
+      - key: Security__CredentialEncryptionKeyId
+        value: v1
+      - key: Security__CookieSecure
+        value: "true"
+      - key: App__ReadOnly
+        value: "true"
+      - key: App__PublicBaseUrl
+        sync: false
+      - key: Mqtt__IngestionEnabled
+        value: "false"
+      - key: Mqtt__AllowPrivateDestinations
+        value: "false"
+      - key: Mqtt__AllowLoopbackDestinations
+        value: "false"
+      - key: Mqtt__AllowedBrokerHosts
+        sync: false
+      - key: Simulators__Enabled
+        value: "false"
+      - key: Safety__RealCommandsEnabled
+        value: "false"
+      - key: Safety__CommandTimeoutSeconds
+        value: "30"
+      - key: OpenApi__Mode
+        value: AdminOnly
