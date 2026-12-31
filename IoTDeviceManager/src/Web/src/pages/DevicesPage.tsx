@@ -380,7 +380,7 @@ export const DeviceWizardPage: React.FC = () => {
                           + New
                         </button>
                       )}
-                      <Link to="/admin/sites" className="small text-decoration-none">Manage</Link>
+                      <Link to="/admin/device-types" className="small text-decoration-none">Manage</Link>
                     </div>
                   </div>
                   <select className="form-select" value={form.deviceTypeId} onChange={(e) => applyDeviceType(e.target.value)}>
