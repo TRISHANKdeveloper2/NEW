@@ -325,6 +325,19 @@ public class UserDocument
     public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;
     public string? CreatedByUserId { get; set; }
+    public UserPreferencesDocument Preferences { get; set; } = new();
+}
+
+public class UserPreferencesDocument
+{
+    public string ThemeId { get; set; } = "navionix";
+    public string Mode { get; set; } = "light"; // light | dark
+    public string? AccentColor { get; set; }
+    public string? SidebarColor { get; set; }
+    public string? SurfaceColor { get; set; }
+    public string? BackgroundColor { get; set; }
+    public int BorderRadius { get; set; } = 12;
+    public string Density { get; set; } = "comfortable"; // comfortable | compact
 }
 
 public class RoleDocument

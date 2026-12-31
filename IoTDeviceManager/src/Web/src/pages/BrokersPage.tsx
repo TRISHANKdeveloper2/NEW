@@ -1,8 +1,10 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, ApiError, formatRelative } from '../api';
 import { useAuth } from '../auth';
 import { StatusBadge } from '../components/StatusBadge';
+import { PageHeader, Pagination, SkeletonForm, SkeletonTable, useClientPagination } from '../components/UiPrimitives';
 
 interface BrokerDto {
   id: number;
@@ -63,17 +65,186 @@ const emptyForm = {
 export const BrokersPage: React.FC = () => {
   const { hasPerm } = useAuth();
   const qc = useQueryClient();
-  const [showForm, setShowForm] = useState(false);
-  const [editingId, setEditingId] = useState<number | null>(null);
-  const [form, setForm] = useState({ ...emptyForm });
-  const [testResult, setTestResult] = useState<{ success: boolean; errorCategory: string; message: string; latencyMs: number } | null>(null);
+  const [search, setSearch] = useState('');
   const [banner, setBanner] = useState<{ type: 'success' | 'danger' | 'info'; text: string } | null>(null);
-  const [busy, setBusy] = useState(false);
 
   const { data: brokers = [], isLoading } = useQuery({
     queryKey: ['brokers'],
     queryFn: () => api.get<BrokerDto[]>('/api/v1/brokers'),
     refetchInterval: 10000,
+  });
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return brokers;
+    return brokers.filter((b) => `${b.name} ${b.host} ${b.clientId}`.toLowerCase().includes(q));
+  }, [brokers, search]);
+
+  const pg = useClientPagination(filtered, 10);
+
+  const action = async (id: number, verb: 'test' | 'connect' | 'disconnect' | 'archive') => {
+    setBanner(null);
+    try {
+      if (verb === 'test') {
+        const res = await api.post<{ success: boolean; errorCategory: string; message: string; latencyMs: number }>(`/api/v1/brokers/${id}/test`);
+        setBanner({
+          type: res.success ? 'success' : 'danger',
+          text: `[${res.errorCategory}] ${res.message} (${res.latencyMs}ms)`,
+        });
+      } else if (verb === 'archive') {
+        if (!window.confirm('Archive this broker and disconnect its live client?')) return;
+        await api.del(`/api/v1/brokers/${id}`);
+        setBanner({ type: 'info', text: 'Broker archived.' });
+      } else {
+        await api.post(`/api/v1/brokers/${id}/${verb}`);
+        setBanner({ type: 'info', text: `Broker ${verb} requested.` });
+      }
+      await qc.invalidateQueries({ queryKey: ['brokers'] });
+    } catch (err) {
+      setBanner({ type: 'danger', text: (err as ApiError).detail });
+    }
+  };
+
+  return (
+    <div>
+      <PageHeader
+        title="Broker Master"
+        subtitle="Manage real MQTT endpoints (Eclipse Mosquitto, managed TLS brokers, on-premises gateways). Passwords are encrypted at rest and never returned."
+        breadcrumbs={[{ label: 'Dashboard', to: '/' }, { label: 'Broker Master' }]}
+        actions={
+          hasPerm('brokers.Create') && (
+            <Link to="/brokers/new" className="btn btn-sm btn-accent">
+              <i className="bi bi-plus-lg me-1" /> Add Real Broker
+            </Link>
+          )
+        }
+      />
+
+      {banner && <div className={`alert alert-${banner.type} small py-2`}>{banner.text}</div>}
+
+      <div className="panel mb-3">
+        <div className="panel-body py-2">
+          <input
+            className="form-control form-control-sm"
+            style={{ maxWidth: 360 }}
+            placeholder="Search broker name, hostname, or client ID..."
+            value={search}
+            onChange={(e) => { setSearch(e.target.value); pg.setPage(1); }}
+          />
+        </div>
+      </div>
+
+      <div className="panel">
+        {isLoading ? (
+          <SkeletonTable rows={5} cols={7} />
+        ) : (
+          <>
+            <div className="table-responsive">
+              <table className="table table-iot table-hover">
+                <thead>
+                  <tr>
+                    <th>Broker</th>
+                    <th>Endpoint</th>
+                    <th>Security</th>
+                    <th>State</th>
+                    <th>Devices</th>
+                    <th>Last Activity</th>
+                    <th className="text-end">Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {pg.pageItems.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="text-center py-5 text-muted">
+                        No brokers configured yet. Click <strong>Add Real Broker</strong> to start ingesting telemetry.
+                      </td>
+                    </tr>
+                  ) : (
+                    pg.pageItems.map((b) => (
+                      <tr key={b.id}>
+                        <td>
+                          <div className="fw-semibold">{b.name}</div>
+                          <div className="small text-muted mono">{b.clientId}</div>
+                        </td>
+                        <td className="mono small">
+                          {b.transport === 'WebSocket' ? (b.useTls ? 'wss://' : 'ws://') : (b.useTls ? 'mqtts://' : 'mqtt://')}
+                          {b.host}:{b.port}
+                        </td>
+                        <td>
+                          {b.useTls ? <span className="badge text-bg-success-subtle text-success border border-success-subtle">TLS</span> : <span className="badge text-bg-warning-subtle text-warning border">Plain</span>}
+                          {b.verifiedPrivateTlsAcl && <span className="badge text-bg-light border ms-1">ACL OK</span>}
+                          {b.credentialRequiresReentry && <span className="badge text-bg-danger ms-1">Re-enter Creds</span>}
+                        </td>
+                        <td>
+                          <StatusBadge state={b.connectionState} />
+                          {b.lastDisconnectReason && (
+                            <div className="text-danger small text-truncate" style={{ maxWidth: 200 }} title={b.lastDisconnectReason}>
+                              {b.lastDisconnectReason}
+                            </div>
+                          )}
+                        </td>
+                        <td><span className="badge text-bg-light border">{b.deviceCount}</span></td>
+                        <td className="small text-muted">{formatRelative(b.lastActivityUtc)}</td>
+                        <td className="text-end text-nowrap">
+                          {hasPerm('brokers.Connect') && (
+                            <>
+                              <button type="button" className="btn btn-sm btn-outline-secondary me-1" onClick={() => action(b.id, 'test')} title="Test with temp client ID">
+                                Test
+                              </button>
+                              {b.connectionState === 'Connected' ? (
+                                <button type="button" className="btn btn-sm btn-outline-warning me-1" onClick={() => action(b.id, 'disconnect')}>Disconnect</button>
+                              ) : (
+                                <button type="button" className="btn btn-sm btn-outline-success me-1" onClick={() => action(b.id, 'connect')}>Connect</button>
+                              )}
+                            </>
+                          )}
+                          {hasPerm('brokers.Edit') && (
+                            <Link to={`/brokers/${b.id}/edit`} className="btn btn-sm btn-outline-primary me-1">
+                              <i className="bi bi-pencil me-1" /> Edit
+                            </Link>
+                          )}
+                          {hasPerm('brokers.Archive') && (
+                            <button type="button" className="btn btn-sm btn-outline-danger" aria-label={`Archive broker ${b.name}`} title={`Archive ${b.name}`} onClick={() => action(b.id, 'archive')}>
+                              <i className="bi bi-archive" />
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+            <Pagination
+              page={pg.page}
+              pageSize={pg.pageSize}
+              total={pg.total}
+              onPageChange={pg.setPage}
+              onPageSizeChange={pg.setPageSize}
+            />
+          </>
+        )}
+      </div>
+    </div>
+  );
+};
+
+export const BrokerFormPage: React.FC = () => {
+  const { id } = useParams();
+  const isEdit = Boolean(id);
+  const navigate = useNavigate();
+  const qc = useQueryClient();
+  const { hasPerm } = useAuth();
+
+  const [form, setForm] = useState({ ...emptyForm });
+  const [testResult, setTestResult] = useState<{ success: boolean; errorCategory: string; message: string; latencyMs: number } | null>(null);
+  const [banner, setBanner] = useState<{ type: 'success' | 'danger'; text: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const { data: existing, isLoading } = useQuery({
+    queryKey: ['broker', id],
+    queryFn: () => api.get<BrokerDto>(`/api/v1/brokers/${id}`),
+    enabled: isEdit,
   });
   const { data: sites = [] } = useQuery({
     queryKey: ['sites'],
@@ -81,39 +252,30 @@ export const BrokersPage: React.FC = () => {
     enabled: hasPerm('sites.View'),
   });
 
-  const openCreate = () => {
-    setEditingId(null);
-    setForm({ ...emptyForm });
-    setTestResult(null);
-    setShowForm(true);
-  };
-
-  const openEdit = (b: BrokerDto) => {
-    setEditingId(b.id);
+  useEffect(() => {
+    if (!existing) return;
     setForm({
       ...emptyForm,
-      name: b.name,
-      siteId: b.siteId ?? '',
-      host: b.host,
-      port: b.port,
-      clientId: b.clientId,
-      protocolVersion: b.protocolVersion,
-      transport: b.transport,
-      webSocketPath: b.webSocketPath ?? '/mqtt',
-      useTls: b.useTls,
-      allowUntrustedCerts: b.allowUntrustedCerts,
-      validateHostname: b.validateHostname,
-      username: b.username ?? '',
-      password: '', // Write-only; blank preserves existing value
-      keepAliveSeconds: b.keepAliveSeconds,
-      connectTimeoutSeconds: b.connectTimeoutSeconds,
-      cleanStart: b.cleanStart,
-      isActive: b.isActive,
-      verifiedPrivateTlsAcl: b.verifiedPrivateTlsAcl,
+      name: existing.name,
+      siteId: existing.siteId ?? '',
+      host: existing.host,
+      port: existing.port,
+      clientId: existing.clientId,
+      protocolVersion: existing.protocolVersion,
+      transport: existing.transport,
+      webSocketPath: existing.webSocketPath ?? '/mqtt',
+      useTls: existing.useTls,
+      allowUntrustedCerts: existing.allowUntrustedCerts,
+      validateHostname: existing.validateHostname,
+      username: existing.username ?? '',
+      password: '',
+      keepAliveSeconds: existing.keepAliveSeconds,
+      connectTimeoutSeconds: existing.connectTimeoutSeconds,
+      cleanStart: existing.cleanStart,
+      isActive: existing.isActive,
+      verifiedPrivateTlsAcl: existing.verifiedPrivateTlsAcl,
     });
-    setTestResult(null);
-    setShowForm(true);
-  };
+  }, [existing]);
 
   const runDraftTest = async () => {
     setBusy(true);
@@ -144,15 +306,13 @@ export const BrokersPage: React.FC = () => {
         password: form.password || null,
         caCertificatePem: form.caCertificatePem || null,
       };
-      if (editingId) {
-        await api.put(`/api/v1/brokers/${editingId}`, payload);
-        setBanner({ type: 'success', text: 'Broker updated.' });
+      if (isEdit) {
+        await api.put(`/api/v1/brokers/${id}`, payload);
       } else {
         await api.post('/api/v1/brokers', payload);
-        setBanner({ type: 'success', text: 'Broker registered.' });
       }
-      setShowForm(false);
       await qc.invalidateQueries({ queryKey: ['brokers'] });
+      navigate('/brokers');
     } catch (err) {
       setBanner({ type: 'danger', text: (err as ApiError).detail });
     } finally {
@@ -160,52 +320,28 @@ export const BrokersPage: React.FC = () => {
     }
   };
 
-  const action = async (id: number, verb: 'test' | 'connect' | 'disconnect' | 'archive') => {
-    setBanner(null);
-    try {
-      if (verb === 'test') {
-        const res = await api.post<{ success: boolean; errorCategory: string; message: string; latencyMs: number }>(`/api/v1/brokers/${id}/test`);
-        setBanner({
-          type: res.success ? 'success' : 'danger',
-          text: `[${res.errorCategory}] ${res.message} (${res.latencyMs}ms)`,
-        });
-      } else if (verb === 'archive') {
-        if (!window.confirm('Archive this broker and disconnect its live client?')) return;
-        await api.del(`/api/v1/brokers/${id}`);
-        setBanner({ type: 'info', text: 'Broker archived.' });
-      } else {
-        await api.post(`/api/v1/brokers/${id}/${verb}`);
-        setBanner({ type: 'info', text: `Broker ${verb} requested.` });
-      }
-      await qc.invalidateQueries({ queryKey: ['brokers'] });
-    } catch (err) {
-      setBanner({ type: 'danger', text: (err as ApiError).detail });
-    }
-  };
-
   return (
     <div>
-      <div className="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
-        <div>
-          <h1 className="h4 fw-bold mb-0">Broker Master</h1>
-          <small className="text-muted">Manage real MQTT endpoints (Eclipse Mosquitto, managed TLS brokers, on-premises gateways). Passwords are encrypted at rest and never returned.</small>
-        </div>
-        {hasPerm('brokers.Create') && (
-          <button type="button" className="btn btn-accent" onClick={openCreate}>
-            <i className="bi bi-plus-lg me-1" /> Add Real Broker
-          </button>
-        )}
-      </div>
+      <PageHeader
+        title={isEdit ? `Edit Broker — ${existing?.name ?? ''}` : 'Add Real MQTT Broker'}
+        subtitle="Configure TLS-secured MQTT connection settings. Test before saving without disturbing live clients."
+        breadcrumbs={[
+          { label: 'Dashboard', to: '/' },
+          { label: 'Broker Master', to: '/brokers' },
+          { label: isEdit ? 'Edit Broker' : 'New Broker' },
+        ]}
+        backTo="/brokers"
+        backLabel="Back to Brokers"
+      />
 
       {banner && <div className={`alert alert-${banner.type} small py-2`}>{banner.text}</div>}
 
-      {showForm && (
-        <div className="panel mb-3">
-          <div className="panel-header">
-            <span className="fw-semibold">{editingId ? 'Edit Broker Configuration' : 'Add Real MQTT Broker'}</span>
-            <button type="button" className="btn-close" onClick={() => setShowForm(false)} aria-label="Close" />
-          </div>
-          <form onSubmit={saveBroker} className="panel-body">
+      {isEdit && isLoading ? (
+        <SkeletonForm fields={8} />
+      ) : (
+        <form onSubmit={saveBroker} className="panel">
+          <div className="panel-header"><span className="fw-semibold">Broker Endpoint &amp; Security</span></div>
+          <div className="panel-body">
             <div className="row g-3">
               <div className="col-md-4">
                 <label className="form-label small fw-semibold">Broker Name *</label>
@@ -259,7 +395,7 @@ export const BrokersPage: React.FC = () => {
               </div>
               <div className="col-md-4">
                 <label className="form-label small fw-semibold">
-                  Password {editingId && <span className="text-muted fw-normal">(blank keeps saved)</span>}
+                  Password {isEdit && <span className="text-muted fw-normal">(blank keeps saved)</span>}
                 </label>
                 <input type="password" className="form-control" autoComplete="new-password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} />
               </div>
@@ -303,97 +439,19 @@ export const BrokersPage: React.FC = () => {
               </div>
             </div>
 
-            <div className="d-flex justify-content-end gap-2 mt-3">
+            <div className="d-flex justify-content-end gap-2 mt-4 pt-3 border-top">
               <button type="button" className="btn btn-outline-secondary" onClick={runDraftTest} disabled={busy || !form.host}>
                 <i className="bi bi-plug me-1" /> Test Connection
               </button>
-              <button type="button" className="btn btn-light" onClick={() => setShowForm(false)}>Cancel</button>
+              <Link to="/brokers" className="btn btn-light">Cancel</Link>
               <button type="submit" className="btn btn-accent" disabled={busy}>
-                {busy ? 'Saving...' : editingId ? 'Save Changes' : 'Create Broker'}
+                {busy && <span className="spinner-border spinner-border-sm me-2" role="status" />}
+                {isEdit ? 'Save Changes' : 'Create Broker'}
               </button>
             </div>
-          </form>
-        </div>
+          </div>
+        </form>
       )}
-
-      <div className="panel">
-        <div className="table-responsive">
-          <table className="table table-iot table-hover">
-            <thead>
-              <tr>
-                <th>Broker</th>
-                <th>Endpoint</th>
-                <th>Security</th>
-                <th>State</th>
-                <th>Devices</th>
-                <th>Last Activity</th>
-                <th className="text-end">Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {isLoading ? (
-                <tr><td colSpan={7} className="text-center py-4 text-muted">Loading brokers...</td></tr>
-              ) : brokers.length === 0 ? (
-                <tr>
-                  <td colSpan={7} className="text-center py-5 text-muted">
-                    No brokers configured yet. Add a real MQTT broker to start ingesting telemetry.
-                  </td>
-                </tr>
-              ) : (
-                brokers.map((b) => (
-                  <tr key={b.id}>
-                    <td>
-                      <div className="fw-semibold">{b.name}</div>
-                      <div className="small text-muted mono">{b.clientId}</div>
-                    </td>
-                    <td className="mono small">
-                      {b.transport === 'WebSocket' ? (b.useTls ? 'wss://' : 'ws://') : (b.useTls ? 'mqtts://' : 'mqtt://')}
-                      {b.host}:{b.port}
-                    </td>
-                    <td>
-                      {b.useTls ? <span className="badge text-bg-success-subtle text-success border border-success-subtle">TLS</span> : <span className="badge text-bg-warning-subtle text-warning border">Plain</span>}
-                      {b.verifiedPrivateTlsAcl && <span className="badge text-bg-light border ms-1">ACL OK</span>}
-                      {b.credentialRequiresReentry && <span className="badge text-bg-danger ms-1">Re-enter Creds</span>}
-                    </td>
-                    <td>
-                      <StatusBadge state={b.connectionState} />
-                      {b.lastDisconnectReason && (
-                        <div className="text-danger small text-truncate" style={{ maxWidth: 200 }} title={b.lastDisconnectReason}>
-                          {b.lastDisconnectReason}
-                        </div>
-                      )}
-                    </td>
-                    <td>{b.deviceCount}</td>
-                    <td className="small text-muted">{formatRelative(b.lastActivityUtc)}</td>
-                    <td className="text-end text-nowrap">
-                      {hasPerm('brokers.Connect') && (
-                        <>
-                          <button type="button" className="btn btn-sm btn-outline-secondary me-1" onClick={() => action(b.id, 'test')} title="Test with temp client ID">
-                            Test
-                          </button>
-                          {b.connectionState === 'Connected' ? (
-                            <button type="button" className="btn btn-sm btn-outline-warning me-1" onClick={() => action(b.id, 'disconnect')}>Disconnect</button>
-                          ) : (
-                            <button type="button" className="btn btn-sm btn-outline-success me-1" onClick={() => action(b.id, 'connect')}>Connect</button>
-                          )}
-                        </>
-                      )}
-                      {hasPerm('brokers.Edit') && (
-                        <button type="button" className="btn btn-sm btn-outline-primary me-1" onClick={() => openEdit(b)}>Edit</button>
-                      )}
-                      {hasPerm('brokers.Archive') && (
-                        <button type="button" className="btn btn-sm btn-outline-danger" aria-label={`Archive broker ${b.name}`} title={`Archive ${b.name}`} onClick={() => action(b.id, 'archive')}>
-                          <i className="bi bi-archive" />
-                        </button>
-                      )}
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
     </div>
   );
 };

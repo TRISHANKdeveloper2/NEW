@@ -1,8 +1,10 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, ApiError, formatUtc } from '../api';
 import { useAuth } from '../auth';
 import { StatusBadge } from '../components/StatusBadge';
+import { PageHeader, Pagination, SkeletonForm, SkeletonTable } from '../components/UiPrimitives';
 
 interface DeviceTypeRow {
   id: string;
@@ -506,47 +508,66 @@ export const SitesPage: React.FC = () => {
 
 export const AuditPage: React.FC = () => {
   const [cat, setCat] = useState('');
-  const { data } = useQuery({
-    queryKey: ['audit', cat],
-    queryFn: () => api.get<{ total: number; items: { id: string; timestampUtc: string; actorUsername?: string; category: string; action: string; result: string; summary?: string }[] }>(`/api/v1/audit?pageSize=60${cat ? `&category=${encodeURIComponent(cat)}` : ''}`),
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
+  const { data, isLoading } = useQuery({
+    queryKey: ['audit', cat, page, pageSize],
+    queryFn: () =>
+      api.get<{ total: number; items: { id: string; timestampUtc: string; actorUsername?: string; category: string; action: string; result: string; summary?: string }[] }>(
+        `/api/v1/audit?page=${page}&pageSize=${pageSize}${cat ? `&category=${encodeURIComponent(cat)}` : ''}`,
+      ),
   });
 
   return (
     <div>
-      <div className="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
-        <div>
-          <h1 className="h4 fw-bold mb-0">Audit &amp; Diagnostics</h1>
-          <small className="text-muted">Security, role, login, broker, and command audit trail (secrets redacted).</small>
-        </div>
-        <select className="form-select form-select-sm" style={{ maxWidth: 180 }} value={cat} onChange={(e) => setCat(e.target.value)}>
-          <option value="">All Categories</option>
-          <option value="Auth">Auth</option>
-          <option value="Users">Users</option>
-          <option value="Roles">Roles</option>
-          <option value="Brokers">Brokers</option>
-          <option value="Devices">Devices</option>
-          <option value="Commands">Commands</option>
-          <option value="MqttConsole">MQTT Console</option>
-        </select>
-      </div>
+      <PageHeader
+        title="Audit & Diagnostics"
+        subtitle="Security, role, login, broker, and command audit trail (secrets redacted)."
+        breadcrumbs={[{ label: 'Dashboard', to: '/' }, { label: 'Audit & Diagnostics' }]}
+        actions={
+          <select className="form-select form-select-sm" style={{ width: 190 }} value={cat} onChange={(e) => { setCat(e.target.value); setPage(1); }}>
+            <option value="">All Categories</option>
+            <option value="Auth">Auth</option>
+            <option value="Users">Users</option>
+            <option value="Roles">Roles</option>
+            <option value="Brokers">Brokers</option>
+            <option value="Devices">Devices</option>
+            <option value="Commands">Commands</option>
+            <option value="MqttConsole">MQTT Console</option>
+          </select>
+        }
+      />
       <div className="panel">
-        <div className="table-responsive">
-          <table className="table table-iot">
-            <thead><tr><th>UTC Time</th><th>Actor</th><th>Category</th><th>Action</th><th>Result</th><th>Summary</th></tr></thead>
-            <tbody>
-              {(data?.items ?? []).length === 0 ? <tr><td colSpan={6} className="text-center text-muted py-4">No audit events recorded.</td></tr> : (data?.items ?? []).map((a) => (
-                <tr key={a.id}>
-                  <td className="small text-nowrap">{formatUtc(a.timestampUtc)}</td>
-                  <td className="mono small">{a.actorUsername ?? 'system'}</td>
-                  <td><span className="badge text-bg-light border">{a.category}</span></td>
-                  <td className="mono small">{a.action}</td>
-                  <td><StatusBadge state={a.result} /></td>
-                  <td className="small text-muted">{a.summary ?? '—'}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        {isLoading ? (
+          <SkeletonTable rows={8} cols={6} />
+        ) : (
+          <>
+            <div className="table-responsive">
+              <table className="table table-iot table-hover">
+                <thead><tr><th>UTC Time</th><th>Actor</th><th>Category</th><th>Action</th><th>Result</th><th>Summary</th></tr></thead>
+                <tbody>
+                  {(data?.items ?? []).length === 0 ? <tr><td colSpan={6} className="text-center text-muted py-5">No audit events recorded.</td></tr> : (data?.items ?? []).map((a) => (
+                    <tr key={a.id}>
+                      <td className="small text-nowrap">{formatUtc(a.timestampUtc)}</td>
+                      <td className="mono small">{a.actorUsername ?? 'system'}</td>
+                      <td><span className="badge text-bg-light border">{a.category}</span></td>
+                      <td className="mono small">{a.action}</td>
+                      <td><StatusBadge state={a.result} /></td>
+                      <td className="small text-muted">{a.summary ?? '—'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <Pagination
+              page={page}
+              pageSize={pageSize}
+              total={data?.total ?? 0}
+              onPageChange={setPage}
+              onPageSizeChange={(n) => { setPageSize(n); setPage(1); }}
+            />
+          </>
+        )}
       </div>
     </div>
   );
@@ -621,7 +642,7 @@ export const SettingsPage: React.FC = () => {
     queryFn: () => api.get<SettingsDto>('/api/v1/settings'),
   });
 
-  if (!data) return <div className="alert alert-light border">Loading system settings...</div>;
+  if (!data) return <SkeletonForm fields={8} />;
 
   const startEdit = () => {
     setDraft({
@@ -912,22 +933,54 @@ export const SettingsPage: React.FC = () => {
 };
 
 export const ProfilePage: React.FC = () => {
-  const { user, refresh } = useAuth();
+  const { user, refresh, preferences } = useAuth();
   const qc = useQueryClient();
+  const [profile, setProfile] = useState({ displayName: '', email: '', phone: '' });
+  const [savingProfile, setSavingProfile] = useState(false);
   const [pw, setPw] = useState({ currentPassword: '', newPassword: '' });
+  const [savingPw, setSavingPw] = useState(false);
   const [msg, setMsg] = useState<{ type: 'success' | 'danger'; text: string } | null>(null);
   const [mfaSetup, setMfaSetup] = useState<{ secret: string; otpauthUri: string } | null>(null);
   const [mfaCode, setMfaCode] = useState('');
   const [recoveryCodes, setRecoveryCodes] = useState<string[] | null>(null);
 
-  const { data: sessions = [] } = useQuery({
+  useEffect(() => {
+    if (!user) return;
+    setProfile({
+      displayName: user.displayName ?? '',
+      email: user.email ?? '',
+      phone: user.phone ?? '',
+    });
+  }, [user]);
+
+  const { data: sessions = [], isLoading: sessionsLoading } = useQuery({
     queryKey: ['my-sessions'],
     queryFn: () => api.get<{ id: string; isCurrent: boolean; ipAddress?: string; userAgent?: string; isRevoked: boolean; lastSeenAtUtc: string }[]>('/api/v1/auth/sessions'),
   });
 
+  const saveProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setMsg(null);
+    setSavingProfile(true);
+    try {
+      const res = await api.put<{ message: string }>('/api/v1/auth/profile', {
+        displayName: profile.displayName,
+        email: profile.email,
+        phone: profile.phone || null,
+      });
+      setMsg({ type: 'success', text: res.message || 'Profile updated.' });
+      await refresh();
+    } catch (ex) {
+      setMsg({ type: 'danger', text: (ex as ApiError).detail });
+    } finally {
+      setSavingProfile(false);
+    }
+  };
+
   const changePassword = async (e: React.FormEvent) => {
     e.preventDefault();
     setMsg(null);
+    setSavingPw(true);
     try {
       const res = await api.post<{ message: string }>('/api/v1/auth/change-password', pw);
       setMsg({ type: 'success', text: res.message });
@@ -935,6 +988,8 @@ export const ProfilePage: React.FC = () => {
       await refresh();
     } catch (ex) {
       setMsg({ type: 'danger', text: (ex as ApiError).detail });
+    } finally {
+      setSavingPw(false);
     }
   };
 
@@ -966,38 +1021,100 @@ export const ProfilePage: React.FC = () => {
 
   return (
     <div>
-      <h1 className="h4 fw-bold mb-3">My Profile &amp; Security</h1>
+      <PageHeader
+        title="My Profile & Security"
+        subtitle="Update your display name, email, and phone (username is permanent). Manage password, MFA, sessions, and theme."
+        breadcrumbs={[{ label: 'Dashboard', to: '/' }, { label: 'My Profile' }]}
+        actions={
+          <Link to="/appearance" className="btn btn-sm btn-outline-secondary">
+            <i className="bi bi-palette me-1" /> Theme: {preferences.themeId}
+          </Link>
+        }
+      />
       {msg && <div className={`alert alert-${msg.type} small py-2`}>{msg.text}</div>}
 
       <div className="row g-3">
         <div className="col-lg-6">
           <div className="panel mb-3">
-            <div className="panel-header"><span className="fw-semibold">Account Details</span></div>
-            <div className="panel-body small">
-              <div><strong>Name:</strong> {user?.displayName}</div>
-              <div><strong>Username:</strong> <span className="mono">{user?.username}</span></div>
-              <div><strong>Email:</strong> {user?.email}</div>
-              <div><strong>Roles:</strong> {user?.roles.map((r) => r.name).join(', ')}</div>
+            <div className="panel-header">
+              <span className="fw-semibold">Edit Account Details</span>
+              <span className="badge text-bg-light border">{user?.roles.map((r) => r.name).join(', ')}</span>
             </div>
+            <form onSubmit={saveProfile} className="panel-body">
+              <div className="mb-3">
+                <label className="form-label small fw-semibold">Username (Read-Only)</label>
+                <input className="form-control mono" value={user?.username ?? ''} disabled readOnly />
+                <div className="form-text small">Your sign-in username cannot be modified.</div>
+              </div>
+              <div className="mb-3">
+                <label className="form-label small fw-semibold">Display Name *</label>
+                <input
+                  className="form-control"
+                  required
+                  value={profile.displayName}
+                  onChange={(e) => setProfile({ ...profile, displayName: e.target.value })}
+                />
+              </div>
+              <div className="mb-3">
+                <label className="form-label small fw-semibold">Email Address *</label>
+                <input
+                  type="email"
+                  className="form-control"
+                  required
+                  value={profile.email}
+                  onChange={(e) => setProfile({ ...profile, email: e.target.value })}
+                />
+              </div>
+              <div className="mb-3">
+                <label className="form-label small fw-semibold">Phone (optional)</label>
+                <input
+                  className="form-control"
+                  value={profile.phone}
+                  onChange={(e) => setProfile({ ...profile, phone: e.target.value })}
+                  placeholder="+91 ..."
+                />
+              </div>
+              <button type="submit" className="btn btn-sm btn-accent" disabled={savingProfile}>
+                {savingProfile && <span className="spinner-border spinner-border-sm me-2" role="status" />}
+                Save Profile Changes
+              </button>
+            </form>
           </div>
 
           <div className="panel mb-3">
             <div className="panel-header"><span className="fw-semibold">Change Password</span></div>
             <form onSubmit={changePassword} className="panel-body">
               <div className="mb-2">
-                <label className="form-label small">Current Password</label>
+                <label className="form-label small fw-semibold">Current Password</label>
                 <input type="password" className="form-control form-control-sm" required value={pw.currentPassword} onChange={(e) => setPw({ ...pw, currentPassword: e.target.value })} />
               </div>
-              <div className="mb-2">
-                <label className="form-label small">New Password</label>
+              <div className="mb-3">
+                <label className="form-label small fw-semibold">New Password</label>
                 <input type="password" className="form-control form-control-sm" required value={pw.newPassword} onChange={(e) => setPw({ ...pw, newPassword: e.target.value })} />
               </div>
-              <button type="submit" className="btn btn-sm btn-accent">Update Password</button>
+              <button type="submit" className="btn btn-sm btn-accent" disabled={savingPw}>
+                {savingPw && <span className="spinner-border spinner-border-sm me-2" role="status" />}
+                Update Password
+              </button>
             </form>
           </div>
         </div>
 
         <div className="col-lg-6">
+          <div className="panel mb-3">
+            <div className="panel-header">
+              <span className="fw-semibold">Personal Theme &amp; Display</span>
+              <Link to="/appearance" className="btn btn-sm btn-accent">Open Theme Studio</Link>
+            </div>
+            <div className="panel-body small d-flex justify-content-between align-items-center">
+              <div>
+                <div><strong>Active Theme:</strong> <span className="mono">{preferences.themeId}</span></div>
+                <div className="text-muted">Mode: {preferences.mode} · Density: {preferences.density} · Radius: {preferences.borderRadius}px</div>
+              </div>
+              <i className="bi bi-palette fs-3" style={{ color: 'var(--iot-accent)' }} />
+            </div>
+          </div>
+
           <div className="panel mb-3">
             <div className="panel-header">
               <span className="fw-semibold">Two-Factor Authentication (TOTP)</span>
@@ -1028,25 +1145,29 @@ export const ProfilePage: React.FC = () => {
 
           <div className="panel">
             <div className="panel-header"><span className="fw-semibold">Active &amp; Recent Sessions</span></div>
-            <div className="table-responsive">
-              <table className="table table-iot">
-                <thead><tr><th>IP</th><th>Last Seen</th><th>Status</th><th></th></tr></thead>
-                <tbody>
-                  {sessions.slice(0, 8).map((s) => (
-                    <tr key={s.id}>
-                      <td className="mono small">{s.ipAddress ?? '—'} {s.isCurrent && <span className="badge text-bg-light border">Current</span>}</td>
-                      <td className="small text-muted">{formatUtc(s.lastSeenAtUtc)}</td>
-                      <td>{s.isRevoked ? <span className="status-badge status-unknown">Revoked</span> : <span className="status-badge status-online">Active</span>}</td>
-                      <td className="text-end">
-                        {!s.isRevoked && !s.isCurrent && (
-                          <button type="button" className="btn btn-sm btn-outline-danger" onClick={() => revokeSession(s.id)}>Revoke</button>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            {sessionsLoading ? (
+              <SkeletonTable rows={4} cols={4} />
+            ) : (
+              <div className="table-responsive">
+                <table className="table table-iot">
+                  <thead><tr><th>IP</th><th>Last Seen</th><th>Status</th><th></th></tr></thead>
+                  <tbody>
+                    {sessions.slice(0, 8).map((s) => (
+                      <tr key={s.id}>
+                        <td className="mono small">{s.ipAddress ?? '—'} {s.isCurrent && <span className="badge text-bg-light border">Current</span>}</td>
+                        <td className="small text-muted">{formatUtc(s.lastSeenAtUtc)}</td>
+                        <td>{s.isRevoked ? <span className="status-badge status-unknown">Revoked</span> : <span className="status-badge status-online">Active</span>}</td>
+                        <td className="text-end">
+                          {!s.isRevoked && !s.isCurrent && (
+                            <button type="button" className="btn btn-sm btn-outline-danger" onClick={() => revokeSession(s.id)}>Revoke</button>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         </div>
       </div>

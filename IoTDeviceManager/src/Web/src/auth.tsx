@@ -1,6 +1,12 @@
 import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
 import { HubConnection, HubConnectionBuilder, LogLevel } from '@microsoft/signalr';
 import { api, setCsrfToken } from './api';
+import {
+  applyThemePreferences,
+  DEFAULT_PREFERENCES,
+  loadCachedPreferences,
+  UserPreferences,
+} from './theme';
 
 export interface RoleSummary {
   id: string;
@@ -13,6 +19,8 @@ export interface AuthUser {
   username: string;
   displayName: string;
   email: string;
+  phone?: string | null;
+  preferences?: UserPreferences;
   mustChangePassword: boolean;
   mfaEnabled: boolean;
   isSuperAdmin: boolean;
@@ -37,11 +45,13 @@ export interface RuntimeFlags {
 interface AuthContextValue {
   user: AuthUser | null;
   runtime: RuntimeFlags | null;
+  preferences: UserPreferences;
   loading: boolean;
   hub: HubConnection | null;
   hasPerm: (key: string) => boolean;
   refresh: () => Promise<void>;
   setSessionUser: (u: AuthUser) => void;
+  updatePreferences: (next: UserPreferences) => Promise<void>;
   logout: () => Promise<void>;
 }
 
@@ -50,8 +60,16 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [runtime, setRuntime] = useState<RuntimeFlags | null>(null);
+  const [preferences, setPreferences] = useState<UserPreferences>(
+    () => loadCachedPreferences() ?? DEFAULT_PREFERENCES,
+  );
   const [loading, setLoading] = useState(true);
   const [hub, setHub] = useState<HubConnection | null>(null);
+
+  // Apply theme immediately whenever preferences change
+  useEffect(() => {
+    applyThemePreferences(preferences);
+  }, [preferences]);
 
   const refresh = useCallback(async () => {
     try {
@@ -59,6 +77,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setUser(res.user);
       setRuntime(res.runtime);
       if (res.user.csrfToken) setCsrfToken(res.user.csrfToken);
+      if (res.user.preferences) {
+        const merged = { ...DEFAULT_PREFERENCES, ...res.user.preferences };
+        setPreferences(merged);
+        applyThemePreferences(merged);
+      }
     } catch {
       setUser(null);
       setRuntime(null);
@@ -101,8 +124,25 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const setSessionUser = useCallback((u: AuthUser) => {
     setUser(u);
     if (u.csrfToken) setCsrfToken(u.csrfToken);
+    if (u.preferences) {
+      const merged = { ...DEFAULT_PREFERENCES, ...u.preferences };
+      setPreferences(merged);
+      applyThemePreferences(merged);
+    }
     void refresh();
   }, [refresh]);
+
+  const updatePreferences = useCallback(async (next: UserPreferences) => {
+    setPreferences(next);
+    applyThemePreferences(next);
+    const res = await api.put<{ preferences: UserPreferences }>('/api/v1/auth/preferences', next);
+    if (res?.preferences) {
+      const merged = { ...DEFAULT_PREFERENCES, ...res.preferences };
+      setPreferences(merged);
+      applyThemePreferences(merged);
+      setUser((prev) => (prev ? { ...prev, preferences: merged } : prev));
+    }
+  }, []);
 
   const logout = useCallback(async () => {
     try {
@@ -124,7 +164,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   );
 
   return (
-    <AuthContext.Provider value={{ user, runtime, loading, hub, hasPerm, refresh, setSessionUser, logout }}>
+    <AuthContext.Provider value={{ user, runtime, preferences, loading, hub, hasPerm, refresh, setSessionUser, updatePreferences, logout }}>
       {children}
     </AuthContext.Provider>
   );

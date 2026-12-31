@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, ApiError, formatUtc } from '../api';
 import { useAuth } from '../auth';
 import { StatusBadge } from '../components/StatusBadge';
+import { Pagination, SkeletonTable, useClientPagination } from '../components/UiPrimitives';
 
 interface BrokerOpt { id: number; name: string; connectionState: string; activeSubscriptions: string[]; }
 
@@ -182,20 +183,30 @@ export const ReportsPage: React.FC = () => {
   const [tab, setTab] = useState<'alerts' | 'telemetry' | 'messages'>('alerts');
   const [fromUtc, setFromUtc] = useState('');
   const [toUtc, setToUtc] = useState('');
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
 
-  const { data: alerts = [] } = useQuery({
+  const { data: alerts = [], isLoading: alertsLoading } = useQuery({
     queryKey: ['alerts'],
     queryFn: () => api.get<{ id: string; ruleName: string; deviceCode: string; severity: string; message: string; status: string; triggeredAtUtc: string; recoveredAtUtc?: string }[]>('/api/v1/alerts'),
     enabled: tab === 'alerts',
   });
-  const { data: tel } = useQuery({
-    queryKey: ['reports-tel', fromUtc, toUtc],
-    queryFn: () => api.get<{ total: number; items: { id: number; deviceCode: string; topic: string; rawPayload: string; isRetained: boolean; receivedAtUtc: string }[] }>(`/api/v1/telemetry?pageSize=50${fromUtc ? `&fromUtc=${encodeURIComponent(fromUtc)}` : ''}${toUtc ? `&toUtc=${encodeURIComponent(toUtc)}` : ''}`),
+  const alertsPg = useClientPagination(alerts, 10);
+
+  const { data: tel, isLoading: telLoading } = useQuery({
+    queryKey: ['reports-tel', fromUtc, toUtc, page, pageSize],
+    queryFn: () =>
+      api.get<{ total: number; items: { id: number; deviceCode: string; topic: string; rawPayload: string; isRetained: boolean; receivedAtUtc: string }[] }>(
+        `/api/v1/telemetry?page=${page}&pageSize=${pageSize}${fromUtc ? `&fromUtc=${encodeURIComponent(fromUtc)}` : ''}${toUtc ? `&toUtc=${encodeURIComponent(toUtc)}` : ''}`,
+      ),
     enabled: tab === 'telemetry',
   });
-  const { data: msgs } = useQuery({
-    queryKey: ['reports-msgs', fromUtc, toUtc],
-    queryFn: () => api.get<{ total: number; items: { id: number; direction: string; deviceCode?: string; topic: string; payloadRaw: string; isValidJson: boolean; receivedAtUtc: string }[] }>(`/api/v1/reports/messages?pageSize=50${fromUtc ? `&fromUtc=${encodeURIComponent(fromUtc)}` : ''}${toUtc ? `&toUtc=${encodeURIComponent(toUtc)}` : ''}`),
+  const { data: msgs, isLoading: msgsLoading } = useQuery({
+    queryKey: ['reports-msgs', fromUtc, toUtc, page, pageSize],
+    queryFn: () =>
+      api.get<{ total: number; items: { id: number; direction: string; deviceCode?: string; topic: string; payloadRaw: string; isValidJson: boolean; receivedAtUtc: string }[] }>(
+        `/api/v1/reports/messages?page=${page}&pageSize=${pageSize}${fromUtc ? `&fromUtc=${encodeURIComponent(fromUtc)}` : ''}${toUtc ? `&toUtc=${encodeURIComponent(toUtc)}` : ''}`,
+      ),
     enabled: tab === 'messages',
   });
 
@@ -208,11 +219,11 @@ export const ReportsPage: React.FC = () => {
     <div>
       <div className="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
         <div>
-          <h1 className="h4 fw-bold mb-0">Reports &amp; Alerts</h1>
+          <h1 className="h4 fw-bold mb-0 page-title">Reports &amp; Alerts</h1>
           <small className="text-muted">UTC-backed historical records served directly from MongoDB with spreadsheet-safe CSV exports.</small>
         </div>
         {(hasPerm('telemetry.Export') || hasPerm('reports.Export')) && (
-          <div className="d-flex gap-2">
+          <div className="d-flex gap-2 flex-wrap">
             <a className="btn btn-sm btn-outline-secondary" href={`/api/v1/reports/export?kind=telemetry&format=json`}>Telemetry JSON</a>
             <a className="btn btn-sm btn-outline-secondary" href={`/api/v1/reports/export?kind=telemetry&format=csv`}>Telemetry CSV</a>
             <a className="btn btn-sm btn-outline-secondary" href={`/api/v1/reports/export?kind=messages&format=csv`}>Messages CSV</a>
@@ -221,74 +232,87 @@ export const ReportsPage: React.FC = () => {
       </div>
 
       <div className="d-flex gap-2 mb-3 flex-wrap align-items-center">
-        <button type="button" className={`btn btn-sm ${tab === 'alerts' ? 'btn-accent' : 'btn-outline-secondary'}`} onClick={() => setTab('alerts')}>Alerts</button>
-        <button type="button" className={`btn btn-sm ${tab === 'telemetry' ? 'btn-accent' : 'btn-outline-secondary'}`} onClick={() => setTab('telemetry')}>Telemetry History</button>
-        <button type="button" className={`btn btn-sm ${tab === 'messages' ? 'btn-accent' : 'btn-outline-secondary'}`} onClick={() => setTab('messages')}>MQTT Messages</button>
+        <button type="button" className={`btn btn-sm ${tab === 'alerts' ? 'btn-accent' : 'btn-outline-secondary'}`} onClick={() => { setTab('alerts'); setPage(1); }}>Alerts</button>
+        <button type="button" className={`btn btn-sm ${tab === 'telemetry' ? 'btn-accent' : 'btn-outline-secondary'}`} onClick={() => { setTab('telemetry'); setPage(1); }}>Telemetry History</button>
+        <button type="button" className={`btn btn-sm ${tab === 'messages' ? 'btn-accent' : 'btn-outline-secondary'}`} onClick={() => { setTab('messages'); setPage(1); }}>MQTT Messages</button>
         {tab !== 'alerts' && (
           <>
-            <input type="datetime-local" className="form-control form-control-sm" style={{ maxWidth: 200 }} value={fromUtc} onChange={(e) => setFromUtc(e.target.value)} />
-            <input type="datetime-local" className="form-control form-control-sm" style={{ maxWidth: 200 }} value={toUtc} onChange={(e) => setToUtc(e.target.value)} />
+            <input type="datetime-local" className="form-control form-control-sm" style={{ maxWidth: 200 }} value={fromUtc} onChange={(e) => { setFromUtc(e.target.value); setPage(1); }} />
+            <input type="datetime-local" className="form-control form-control-sm" style={{ maxWidth: 200 }} value={toUtc} onChange={(e) => { setToUtc(e.target.value); setPage(1); }} />
           </>
         )}
       </div>
 
       <div className="panel">
-        <div className="table-responsive">
-          {tab === 'alerts' && (
-            <table className="table table-iot">
-              <thead><tr><th>Device</th><th>Rule</th><th>Severity</th><th>Message</th><th>Status</th><th>Triggered</th><th></th></tr></thead>
-              <tbody>
-                {alerts.length === 0 ? <tr><td colSpan={7} className="text-center text-muted py-4">No alerts recorded.</td></tr> : alerts.map((a) => (
-                  <tr key={a.id}>
-                    <td className="mono fw-semibold">{a.deviceCode}</td>
-                    <td>{a.ruleName}</td>
-                    <td><StatusBadge state={a.severity} /></td>
-                    <td className="small">{a.message}</td>
-                    <td><StatusBadge state={a.status} /></td>
-                    <td className="small text-muted">{formatUtc(a.triggeredAtUtc)}</td>
-                    <td className="text-end">
-                      {a.status === 'Active' && hasPerm('reports.Edit') && (
-                        <button type="button" className="btn btn-sm btn-outline-primary" onClick={() => ackAlert(a.id)}>Acknowledge</button>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-          {tab === 'telemetry' && (
-            <table className="table table-iot">
-              <thead><tr><th>Received (UTC)</th><th>Device</th><th>Topic</th><th>Retained</th><th>Payload</th></tr></thead>
-              <tbody>
-                {(tel?.items ?? []).length === 0 ? <tr><td colSpan={5} className="text-center text-muted py-4">No telemetry history found.</td></tr> : (tel?.items ?? []).map((t) => (
-                  <tr key={t.id}>
-                    <td className="small text-nowrap">{formatUtc(t.receivedAtUtc)}</td>
-                    <td className="mono fw-semibold">{t.deviceCode}</td>
-                    <td className="mono small">{t.topic}</td>
-                    <td>{t.isRetained ? 'Yes' : 'No'}</td>
-                    <td className="mono small text-truncate" style={{ maxWidth: 380 }}>{t.rawPayload}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-          {tab === 'messages' && (
-            <table className="table table-iot">
-              <thead><tr><th>Received (UTC)</th><th>Dir</th><th>Topic</th><th>Valid</th><th>Payload</th></tr></thead>
-              <tbody>
-                {(msgs?.items ?? []).length === 0 ? <tr><td colSpan={5} className="text-center text-muted py-4">No message history found.</td></tr> : (msgs?.items ?? []).map((m) => (
-                  <tr key={m.id}>
-                    <td className="small text-nowrap">{formatUtc(m.receivedAtUtc)}</td>
-                    <td>{m.direction}</td>
-                    <td className="mono small">{m.topic}</td>
-                    <td>{m.isValidJson ? 'JSON' : <span className="text-danger">Invalid</span>}</td>
-                    <td className="mono small text-truncate" style={{ maxWidth: 380 }}>{m.payloadRaw}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-        </div>
+        {tab === 'alerts' && (alertsLoading ? <SkeletonTable rows={6} cols={7} /> : (
+          <>
+            <div className="table-responsive">
+              <table className="table table-iot table-hover">
+                <thead><tr><th>Device</th><th>Rule</th><th>Severity</th><th>Message</th><th>Status</th><th>Triggered</th><th></th></tr></thead>
+                <tbody>
+                  {alertsPg.pageItems.length === 0 ? <tr><td colSpan={7} className="text-center text-muted py-5">No alerts recorded.</td></tr> : alertsPg.pageItems.map((a) => (
+                    <tr key={a.id}>
+                      <td className="mono fw-semibold">{a.deviceCode}</td>
+                      <td>{a.ruleName}</td>
+                      <td><StatusBadge state={a.severity} /></td>
+                      <td className="small">{a.message}</td>
+                      <td><StatusBadge state={a.status} /></td>
+                      <td className="small text-muted">{formatUtc(a.triggeredAtUtc)}</td>
+                      <td className="text-end">
+                        {a.status === 'Active' && hasPerm('reports.Edit') && (
+                          <button type="button" className="btn btn-sm btn-outline-primary" onClick={() => ackAlert(a.id)}>Acknowledge</button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <Pagination page={alertsPg.page} pageSize={alertsPg.pageSize} total={alertsPg.total} onPageChange={alertsPg.setPage} onPageSizeChange={alertsPg.setPageSize} />
+          </>
+        ))}
+        {tab === 'telemetry' && (telLoading ? <SkeletonTable rows={8} cols={5} /> : (
+          <>
+            <div className="table-responsive">
+              <table className="table table-iot table-hover">
+                <thead><tr><th>Received (UTC)</th><th>Device</th><th>Topic</th><th>Retained</th><th>Payload</th></tr></thead>
+                <tbody>
+                  {(tel?.items ?? []).length === 0 ? <tr><td colSpan={5} className="text-center text-muted py-5">No telemetry history found.</td></tr> : (tel?.items ?? []).map((t) => (
+                    <tr key={t.id}>
+                      <td className="small text-nowrap">{formatUtc(t.receivedAtUtc)}</td>
+                      <td className="mono fw-semibold">{t.deviceCode}</td>
+                      <td className="mono small">{t.topic}</td>
+                      <td>{t.isRetained ? 'Yes' : 'No'}</td>
+                      <td className="mono small text-truncate" style={{ maxWidth: 380 }}>{t.rawPayload}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <Pagination page={page} pageSize={pageSize} total={tel?.total ?? 0} onPageChange={setPage} onPageSizeChange={(n) => { setPageSize(n); setPage(1); }} />
+          </>
+        ))}
+        {tab === 'messages' && (msgsLoading ? <SkeletonTable rows={8} cols={5} /> : (
+          <>
+            <div className="table-responsive">
+              <table className="table table-iot table-hover">
+                <thead><tr><th>Received (UTC)</th><th>Dir</th><th>Topic</th><th>Valid</th><th>Payload</th></tr></thead>
+                <tbody>
+                  {(msgs?.items ?? []).length === 0 ? <tr><td colSpan={5} className="text-center text-muted py-5">No message history found.</td></tr> : (msgs?.items ?? []).map((m) => (
+                    <tr key={m.id}>
+                      <td className="small text-nowrap">{formatUtc(m.receivedAtUtc)}</td>
+                      <td>{m.direction}</td>
+                      <td className="mono small">{m.topic}</td>
+                      <td>{m.isValidJson ? 'JSON' : <span className="text-danger">Invalid</span>}</td>
+                      <td className="mono small text-truncate" style={{ maxWidth: 380 }}>{m.payloadRaw}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <Pagination page={page} pageSize={pageSize} total={msgs?.total ?? 0} onPageChange={setPage} onPageSizeChange={(n) => { setPageSize(n); setPage(1); }} />
+          </>
+        ))}
       </div>
     </div>
   );

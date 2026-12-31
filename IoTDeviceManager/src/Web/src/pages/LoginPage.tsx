@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { api, ApiError } from '../api';
 import { AuthUser, useAuth } from '../auth';
+import { BrandLogo } from '../components/UiPrimitives';
 
 const loginSchema = z.object({
   identifier: z.string().min(1, 'Username or email is required'),
@@ -63,17 +64,12 @@ export const LoginPage: React.FC = () => {
   return (
     <div className="auth-page">
       <div className="auth-card">
-        <div className="d-flex align-items-center gap-2 mb-3">
-          <div className="brand-mark">
-            <i className="bi bi-cpu" />
-          </div>
-          <div>
-            <h1 className="h5 mb-0 fw-bold">IoTDeviceManager</h1>
-            <small className="text-muted">Secure MQTT Device &amp; Telemetry Operations</small>
-          </div>
+        <div className="text-center mb-4">
+          <BrandLogo variant="login" className="mb-2" />
+          <div className="small text-muted fw-medium">Enterprise IIoT &amp; MQTT Operations Console</div>
         </div>
 
-        <p className="text-muted small mb-3">
+        <p className="text-muted small mb-3 text-center">
           Sign in with your assigned account. Public registration is disabled.
         </p>
 

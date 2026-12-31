@@ -14,6 +14,7 @@ import { Bar } from 'react-chartjs-2';
 import { api, formatRelative } from '../api';
 import { useAuth } from '../auth';
 import { StatusBadge } from '../components/StatusBadge';
+import { SkeletonKpiRow, SkeletonTable } from '../components/UiPrimitives';
 
 ChartJS.register(CategoryScale, LinearScale, BarElement, Title, Tooltip, Legend);
 
@@ -71,7 +72,7 @@ interface SiteOption {
 }
 
 export const DashboardPage: React.FC = () => {
-  const { hub, hasPerm } = useAuth();
+  const { hub, hasPerm, preferences } = useAuth();
   const qc = useQueryClient();
   const [siteId, setSiteId] = useState('');
 
@@ -106,6 +107,11 @@ export const DashboardPage: React.FC = () => {
     };
   }, [hub, qc]);
 
+  const accentColor =
+    (typeof window !== 'undefined'
+      ? getComputedStyle(document.documentElement).getPropertyValue('--iot-accent').trim()
+      : '') || '#2f7d12';
+
   const chartData = {
     labels: (data?.messageRateSeries ?? []).map((p) =>
       new Date(p.hourUtc).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }),
@@ -114,17 +120,19 @@ export const DashboardPage: React.FC = () => {
       {
         label: 'MQTT Messages / Hour',
         data: (data?.messageRateSeries ?? []).map((p) => p.count),
-        backgroundColor: 'rgba(13, 148, 136, 0.78)',
-        borderRadius: 5,
+        backgroundColor: accentColor,
+        borderRadius: 6,
       },
     ],
   };
+
+  void preferences;
 
   return (
     <div>
       <div className="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
         <div>
-          <h1 className="h4 fw-bold mb-0">Operations Dashboard</h1>
+          <h1 className="h4 fw-bold mb-0 page-title">Operations Dashboard</h1>
           <small className="text-muted">Live scoped view of real brokers, physical devices, and verified telemetry.</small>
         </div>
         <div className="d-flex align-items-center gap-2">
@@ -150,7 +158,12 @@ export const DashboardPage: React.FC = () => {
         </div>
       </div>
 
-      {isLoading && <div className="alert alert-light border">Loading dashboard metrics...</div>}
+      {isLoading && (
+        <>
+          <SkeletonKpiRow count={6} />
+          <div className="panel mb-3"><div className="panel-body"><SkeletonTable rows={5} cols={6} /></div></div>
+        </>
+      )}
       {error && <div className="alert alert-danger">Could not load dashboard metrics. Check your connection or permissions.</div>}
 
       {data && (

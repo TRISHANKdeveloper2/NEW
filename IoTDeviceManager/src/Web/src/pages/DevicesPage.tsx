@@ -1,9 +1,10 @@
 import React, { useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, ApiError, formatRelative } from '../api';
 import { useAuth } from '../auth';
 import { StatusBadge } from '../components/StatusBadge';
+import { PageHeader, Pagination, SkeletonTable, useClientPagination } from '../components/UiPrimitives';
 
 interface DeviceDto {
   id: number;
@@ -50,10 +51,121 @@ interface PreviewResult {
 
 export const DevicesPage: React.FC = () => {
   const { hasPerm } = useAuth();
-  const qc = useQueryClient();
   const [search, setSearch] = useState('');
   const [siteFilter, setSiteFilter] = useState('');
-  const [showWizard, setShowWizard] = useState(false);
+
+  const { data: devices = [], isLoading } = useQuery({
+    queryKey: ['devices', search, siteFilter],
+    queryFn: () => {
+      const qs = new URLSearchParams();
+      if (search) qs.set('search', search);
+      if (siteFilter) qs.set('siteId', siteFilter);
+      return api.get<DeviceDto[]>(`/api/v1/devices?${qs.toString()}`);
+    },
+    refetchInterval: 10000,
+  });
+
+  const { data: sites = [] } = useQuery({ queryKey: ['sites'], queryFn: () => api.get<SiteDto[]>('/api/v1/sites'), enabled: hasPerm('sites.View') });
+  const pg = useClientPagination(devices, 10);
+
+  return (
+    <div>
+      <PageHeader
+        title="Device Master"
+        subtitle="Register real physical IoT devices. Devices stay in Waiting for first message until actual MQTT traffic arrives."
+        breadcrumbs={[{ label: 'Dashboard', to: '/' }, { label: 'Devices' }]}
+        actions={
+          hasPerm('devices.Create') && (
+            <Link to="/devices/new" className="btn btn-sm btn-accent">
+              <i className="bi bi-plus-lg me-1" /> Add Real Device
+            </Link>
+          )
+        }
+      />
+
+      <div className="panel mb-3">
+        <div className="panel-body py-2">
+          <div className="row g-2 align-items-center">
+            <div className="col-md-5">
+              <input className="form-control form-control-sm" placeholder="Search device code or name..." value={search} onChange={(e) => { setSearch(e.target.value); pg.setPage(1); }} />
+            </div>
+            <div className="col-md-4">
+              <select className="form-select form-select-sm" value={siteFilter} onChange={(e) => { setSiteFilter(e.target.value); pg.setPage(1); }}>
+                <option value="">All Sites</option>
+                {sites.map((s) => <option key={s.id} value={s.id}>{s.name} ({s.code})</option>)}
+              </select>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div className="panel">
+        {isLoading ? (
+          <SkeletonTable rows={6} cols={8} />
+        ) : (
+          <>
+            <div className="table-responsive">
+              <table className="table table-iot table-hover">
+                <thead>
+                  <tr>
+                    <th>Device</th>
+                    <th>Site</th>
+                    <th>Broker</th>
+                    <th>Telemetry Topic</th>
+                    <th>Availability</th>
+                    <th>State</th>
+                    <th>Last Seen</th>
+                    <th className="text-end">Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {pg.pageItems.length === 0 ? (
+                    <tr><td colSpan={8} className="text-center py-5 text-muted">No devices found in your scope. Click <strong>Add Real Device</strong> to onboard one.</td></tr>
+                  ) : (
+                    pg.pageItems.map((d) => (
+                      <tr key={d.id}>
+                        <td>
+                          <div className="fw-semibold mono">{d.deviceCode}</div>
+                          <div className="small text-muted">{d.name} · {d.deviceTypeName}</div>
+                        </td>
+                        <td>{d.siteName ?? <span className="text-muted">Unassigned</span>}</td>
+                        <td className="small">{d.brokerName} {d.brokerTls && <span className="badge text-bg-light border">TLS</span>}</td>
+                        <td className="mono small">{d.telemetryTopic}</td>
+                        <td>
+                          <StatusBadge state={d.availabilityState} />
+                          {d.lastMessageWasRetained && <span className="badge text-bg-light border ms-1">Retained</span>}
+                        </td>
+                        <td>
+                          {d.operationalState ? <StatusBadge state={d.operationalState} /> : <span className="text-muted">{d.allowCommands ? '—' : 'Read-only'}</span>}
+                        </td>
+                        <td className="small text-muted">{formatRelative(d.lastSeenUtc)}</td>
+                        <td className="text-end">
+                          <Link to={`/devices/${d.id}`} className="btn btn-sm btn-outline-primary">Open</Link>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+            <Pagination
+              page={pg.page}
+              pageSize={pg.pageSize}
+              total={pg.total}
+              onPageChange={pg.setPage}
+              onPageSizeChange={pg.setPageSize}
+            />
+          </>
+        )}
+      </div>
+    </div>
+  );
+};
+
+export const DeviceWizardPage: React.FC = () => {
+  const { hasPerm } = useAuth();
+  const qc = useQueryClient();
+  const navigate = useNavigate();
   const [step, setStep] = useState(1);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -88,17 +200,6 @@ export const DevicesPage: React.FC = () => {
     mappingsText: '{\n  "deviceId": "deviceId",\n  "pumpStatus": "pumpStatus",\n  "voltage": "voltage",\n  "current": "current"\n}',
   });
   const [preview, setPreview] = useState<PreviewResult | null>(null);
-
-  const { data: devices = [], isLoading } = useQuery({
-    queryKey: ['devices', search, siteFilter],
-    queryFn: () => {
-      const qs = new URLSearchParams();
-      if (search) qs.set('search', search);
-      if (siteFilter) qs.set('siteId', siteFilter);
-      return api.get<DeviceDto[]>(`/api/v1/devices?${qs.toString()}`);
-    },
-    refetchInterval: 10000,
-  });
 
   const { data: sites = [] } = useQuery({ queryKey: ['sites'], queryFn: () => api.get<SiteDto[]>('/api/v1/sites'), enabled: hasPerm('sites.View') });
   const { data: brokers = [] } = useQuery({ queryKey: ['brokers'], queryFn: () => api.get<BrokerDto[]>('/api/v1/brokers'), enabled: hasPerm('brokers.View') });
@@ -217,9 +318,8 @@ export const DevicesPage: React.FC = () => {
         units: form.units,
         isSimulated: form.isSimulated,
       });
-      setShowWizard(false);
-      setStep(1);
       await qc.invalidateQueries({ queryKey: ['devices'] });
+      navigate('/devices');
     } catch (err) {
       setError((err as ApiError).detail);
     } finally {
@@ -231,33 +331,31 @@ export const DevicesPage: React.FC = () => {
 
   return (
     <div>
-      <div className="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
-        <div>
-          <h1 className="h4 fw-bold mb-0">Device Master</h1>
-          <small className="text-muted">Register real physical IoT devices. Devices stay in <strong>Waiting for first message</strong> until actual MQTT traffic arrives.</small>
-        </div>
-        {hasPerm('devices.Create') && (
-          <button type="button" className="btn btn-accent" onClick={() => { setShowWizard(true); setStep(1); setError(null); }}>
-            <i className="bi bi-plus-lg me-1" /> Add Real Device
-          </button>
-        )}
-      </div>
+      <PageHeader
+        title={`Add Real Device — Step ${step} of 5`}
+        subtitle="Guided onboarding for physical IoT devices or isolated bench test devices."
+        breadcrumbs={[
+          { label: 'Dashboard', to: '/' },
+          { label: 'Devices', to: '/devices' },
+          { label: 'Add Real Device' },
+        ]}
+        backTo="/devices"
+        backLabel="Back to Devices"
+      />
 
-      {showWizard && (
-        <div className="panel mb-3">
-          <div className="panel-header">
-            <span className="fw-semibold">Add Real Device Wizard — Step {step} of 5</span>
-            <button type="button" className="btn-close" onClick={() => setShowWizard(false)} aria-label="Close" />
-          </div>
-          <div className="panel-body">
-            {error && <div className="alert alert-danger small py-2">{error}</div>}
-            <div className="d-flex gap-2 mb-3 flex-wrap">
-              {['1. Identity', '2. Broker', '3. Topics & Safety', '4. Field Mapping', '5. Review'].map((lbl, idx) => (
-                <button
-                  key={lbl}
-                  type="button"
-                  className={`btn btn-sm ${step === idx + 1 ? 'btn-accent' : 'btn-outline-secondary'}`}
-                  onClick={() => setStep(idx + 1)}
+      <div className="panel mb-3">
+        <div className="panel-header">
+          <span className="fw-semibold">Guided Onboarding Wizard — Step {step} of 5</span>
+        </div>
+        <div className="panel-body">
+          {error && <div className="alert alert-danger small py-2">{error}</div>}
+          <div className="d-flex gap-2 mb-3 flex-wrap">
+            {['1. Identity', '2. Broker', '3. Topics & Safety', '4. Field Mapping', '5. Review'].map((lbl, idx) => (
+              <button
+                key={lbl}
+                type="button"
+                className={`btn btn-sm ${step === idx + 1 ? 'btn-accent' : 'btn-outline-secondary'}`}
+                onClick={() => setStep(idx + 1)}
                 >
                   {lbl}
                 </button>
@@ -506,18 +604,19 @@ export const DevicesPage: React.FC = () => {
               </div>
             )}
 
-            <div className="d-flex justify-content-between mt-3">
+            <div className="d-flex justify-content-between mt-4 pt-3 border-top">
               <button type="button" className="btn btn-outline-secondary" disabled={step === 1} onClick={() => setStep((s) => s - 1)}>
                 Previous
               </button>
               <div className="d-flex gap-2">
-                <button type="button" className="btn btn-light" onClick={() => setShowWizard(false)}>Cancel</button>
+                <Link to="/devices" className="btn btn-light">Cancel</Link>
                 {step < 5 ? (
                   <button type="button" className="btn btn-accent" onClick={() => setStep((s) => s + 1)}>
                     Next Step
                   </button>
                 ) : (
                   <button type="button" className="btn btn-accent" disabled={saving || !form.deviceCode || !form.brokerId || !form.telemetryTopic} onClick={submitDevice}>
+                    {saving && <span className="spinner-border spinner-border-sm me-2" role="status" />}
                     {saving ? 'Registering...' : 'Save Real Device'}
                   </button>
                 )}
@@ -525,72 +624,6 @@ export const DevicesPage: React.FC = () => {
             </div>
           </div>
         </div>
-      )}
-
-      <div className="panel mb-3">
-        <div className="panel-body py-2">
-          <div className="row g-2 align-items-center">
-            <div className="col-md-5">
-              <input className="form-control form-control-sm" placeholder="Search device code or name..." value={search} onChange={(e) => setSearch(e.target.value)} />
-            </div>
-            <div className="col-md-4">
-              <select className="form-select form-select-sm" value={siteFilter} onChange={(e) => setSiteFilter(e.target.value)}>
-                <option value="">All Sites</option>
-                {sites.map((s) => <option key={s.id} value={s.id}>{s.name} ({s.code})</option>)}
-              </select>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <div className="panel">
-        <div className="table-responsive">
-          <table className="table table-iot table-hover">
-            <thead>
-              <tr>
-                <th>Device</th>
-                <th>Site</th>
-                <th>Broker</th>
-                <th>Telemetry Topic</th>
-                <th>Availability</th>
-                <th>State</th>
-                <th>Last Seen</th>
-                <th></th>
-              </tr>
-            </thead>
-            <tbody>
-              {isLoading ? (
-                <tr><td colSpan={8} className="text-center py-4 text-muted">Loading devices...</td></tr>
-              ) : devices.length === 0 ? (
-                <tr><td colSpan={8} className="text-center py-5 text-muted">No devices found in your scope.</td></tr>
-              ) : (
-                devices.map((d) => (
-                  <tr key={d.id}>
-                    <td>
-                      <div className="fw-semibold mono">{d.deviceCode}</div>
-                      <div className="small text-muted">{d.name} · {d.deviceTypeName}</div>
-                    </td>
-                    <td>{d.siteName ?? <span className="text-muted">Unassigned</span>}</td>
-                    <td className="small">{d.brokerName} {d.brokerTls && <span className="badge text-bg-light border">TLS</span>}</td>
-                    <td className="mono small">{d.telemetryTopic}</td>
-                    <td>
-                      <StatusBadge state={d.availabilityState} />
-                      {d.lastMessageWasRetained && <span className="badge text-bg-light border ms-1">Retained</span>}
-                    </td>
-                    <td>
-                      {d.operationalState ? <StatusBadge state={d.operationalState} /> : <span className="text-muted">{d.allowCommands ? '—' : 'Read-only'}</span>}
-                    </td>
-                    <td className="small text-muted">{formatRelative(d.lastSeenUtc)}</td>
-                    <td className="text-end">
-                      <Link to={`/devices/${d.id}`} className="btn btn-sm btn-outline-secondary">Open</Link>
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
     </div>
   );
 };

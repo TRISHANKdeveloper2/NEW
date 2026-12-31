@@ -18,6 +18,16 @@ public static class AuthEndpoints
     public sealed record ResetPasswordRequest(string Token, string NewPassword);
     public sealed record MfaVerifyRequest(string Code);
     public sealed record MfaDisableRequest(string Password, string? Code);
+    public sealed record UpdateProfileRequest(string DisplayName, string Email, string? Phone);
+    public sealed record UpdatePreferencesRequest(
+        string ThemeId,
+        string Mode = "light",
+        string? AccentColor = null,
+        string? SidebarColor = null,
+        string? SurfaceColor = null,
+        string? BackgroundColor = null,
+        int BorderRadius = 12,
+        string Density = "comfortable");
 
     public static void MapAuthEndpoints(this IEndpointRouteBuilder app)
     {
@@ -494,6 +504,86 @@ public static class AuthEndpoints
             await audit.LogAsync(user.Id, user.Username, "MfaDisabled", "Auth", "Success", "User", user.Id);
             return Results.Ok(new { message = "MFA disabled." });
         }).RequireAuthorization();
+
+        group.MapPut("/profile", async (
+            UpdateProfileRequest req, HttpContext http, MongoContext mongo, AuditService audit) =>
+        {
+            var access = http.GetAccessContext();
+            if (string.IsNullOrWhiteSpace(req.DisplayName) || string.IsNullOrWhiteSpace(req.Email))
+                return Results.Problem(title: "Validation Error", detail: "Display name and email address are required.", statusCode: 400);
+
+            var cleanEmail = req.Email.Trim();
+            if (!cleanEmail.Contains('@') || !cleanEmail.Contains('.'))
+                return Results.Problem(title: "Validation Error", detail: "Please enter a valid email address.", statusCode: 400);
+
+            var normEmail = cleanEmail.ToLowerInvariant();
+            try
+            {
+                var updated = await mongo.Users.FindOneAndUpdateAsync(
+                    u => u.Id == access.UserId && !u.IsArchived,
+                    Builders<UserDocument>.Update
+                        .Set(u => u.DisplayName, req.DisplayName.Trim())
+                        .Set(u => u.Email, cleanEmail)
+                        .Set(u => u.NormalizedEmail, normEmail)
+                        .Set(u => u.Phone, string.IsNullOrWhiteSpace(req.Phone) ? null : req.Phone.Trim())
+                        .Set(u => u.UpdatedAtUtc, DateTime.UtcNow)
+                        .Inc(u => u.Version, 1),
+                    new FindOneAndUpdateOptions<UserDocument> { ReturnDocument = ReturnDocument.After },
+                    http.RequestAborted);
+
+                if (updated is null) return HttpContextAccessExtensions.NotFoundProblem("User not found.");
+
+                await audit.LogAsync(access.UserId, access.Username, "ProfileUpdated", "Auth", "Success", "User", access.UserId,
+                    summary: "Updated own profile details (username unchanged)",
+                    changes: new { updated.DisplayName, updated.Email, updated.Phone });
+
+                return Results.Ok(new
+                {
+                    message = "Profile updated.",
+                    displayName = updated.DisplayName,
+                    email = updated.Email,
+                    phone = updated.Phone
+                });
+            }
+            catch (MongoWriteException ex) when (ex.WriteError.Category == ServerErrorCategory.DuplicateKey)
+            {
+                return Results.Problem(title: "Duplicate Email", detail: "That email address is already used by another account.", statusCode: 409);
+            }
+        }).RequireAuthorization();
+
+        group.MapPut("/preferences", async (
+            UpdatePreferencesRequest req, HttpContext http, MongoContext mongo) =>
+        {
+            var access = http.GetAccessContext();
+
+            static string? CleanHex(string? raw)
+            {
+                if (string.IsNullOrWhiteSpace(raw)) return null;
+                var v = raw.Trim();
+                return System.Text.RegularExpressions.Regex.IsMatch(v, "^#[0-9a-fA-F]{6}$") ? v.ToLowerInvariant() : null;
+            }
+
+            var prefs = new UserPreferencesDocument
+            {
+                ThemeId = string.IsNullOrWhiteSpace(req.ThemeId) ? "navionix" : req.ThemeId.Trim().ToLowerInvariant(),
+                Mode = string.Equals(req.Mode, "dark", StringComparison.OrdinalIgnoreCase) ? "dark" : "light",
+                AccentColor = CleanHex(req.AccentColor),
+                SidebarColor = CleanHex(req.SidebarColor),
+                SurfaceColor = CleanHex(req.SurfaceColor),
+                BackgroundColor = CleanHex(req.BackgroundColor),
+                BorderRadius = Math.Clamp(req.BorderRadius, 4, 20),
+                Density = string.Equals(req.Density, "compact", StringComparison.OrdinalIgnoreCase) ? "compact" : "comfortable"
+            };
+
+            await mongo.Users.UpdateOneAsync(
+                u => u.Id == access.UserId && !u.IsArchived,
+                Builders<UserDocument>.Update
+                    .Set(u => u.Preferences, prefs)
+                    .Set(u => u.UpdatedAtUtc, DateTime.UtcNow),
+                cancellationToken: http.RequestAborted);
+
+            return Results.Ok(new { message = "Theme preferences saved to your account.", preferences = prefs });
+        }).RequireAuthorization();
     }
 
     private static object ToMeDto(UserAccessContext a, string? csrfToken) => new
@@ -502,6 +592,8 @@ public static class AuthEndpoints
         username = a.Username,
         displayName = a.DisplayName,
         email = a.Email,
+        phone = a.Phone,
+        preferences = a.Preferences,
         mustChangePassword = a.MustChangePassword,
         mfaEnabled = a.MfaEnabled,
         isSuperAdmin = a.IsSuperAdmin,

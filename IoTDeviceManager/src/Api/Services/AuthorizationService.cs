@@ -43,6 +43,8 @@ public sealed class UserAccessContext
     public required string Username { get; init; }
     public required string DisplayName { get; init; }
     public required string Email { get; init; }
+    public string? Phone { get; init; }
+    public UserPreferencesDocument Preferences { get; init; } = new();
     public required bool MustChangePassword { get; init; }
     public required bool MfaEnabled { get; init; }
     public required string SessionId { get; init; }
@@ -207,6 +209,8 @@ public sealed class AccessControlService
             Username = user.Username,
             DisplayName = user.DisplayName,
             Email = user.Email,
+            Phone = user.Phone,
+            Preferences = user.Preferences ?? new(),
             MustChangePassword = user.MustChangePassword,
             MfaEnabled = user.MfaEnabled,
             SessionId = sessionId,
